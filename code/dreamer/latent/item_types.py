@@ -1,0 +1,9 @@
+QUERY = "QUERY"
+CELL = "CELL"
+PLAN = "PLAN"
+RESULT = "RESULT"
+PAD = "PAD"
+
+ITEM_TYPES = (QUERY, CELL, PLAN, RESULT, PAD)
+ITEM_TYPE_TO_ID = {item_type: idx for idx, item_type in enumerate(ITEM_TYPES)}
+NUM_ITEM_TYPES = len(ITEM_TYPES)
