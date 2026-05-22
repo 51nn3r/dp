@@ -1,6 +1,6 @@
 import pytest
 
-from data.arithmetic import (
+from benchmarking.arithmetic import (
     ArithmeticDatasetGenerator,
     ArithmeticExample,
     BinaryOpNode,

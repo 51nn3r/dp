@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from data.arithmetic import ArithmeticExample
+from benchmarking.arithmetic import ArithmeticExample
 
 
 def save_examples(examples: list[ArithmeticExample], path: str | Path) -> Path:

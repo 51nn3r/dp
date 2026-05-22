@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "code"))
 
 import torch  # noqa: E402
 
-from data.arithmetic import ArithmeticDatasetGenerator
+from benchmarking.arithmetic import ArithmeticDatasetGenerator
 from dreamer.actor import HeuristicCellSelector
 from dreamer.env import Env
 from dreamer.latent.factory import LatentSpaceFactory

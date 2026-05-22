@@ -1,6 +1,6 @@
 import pytest
 
-from data.arithmetic import ArithmeticExample
+from benchmarking.arithmetic import ArithmeticExample
 from evaluation.conditions import (
     COT_PROMPT,
     DIRECT_PROMPT,

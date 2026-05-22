@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from data.arithmetic import ArithmeticDatasetGenerator
+from benchmarking.arithmetic import ArithmeticDatasetGenerator
 from dreamer.actor import HeuristicCellSelector
 from dreamer.env import Env
 from dreamer.latent.factory import LatentSpaceFactory

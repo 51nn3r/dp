@@ -3,7 +3,7 @@ import statistics
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from data.arithmetic import ArithmeticExample
+from benchmarking.arithmetic import ArithmeticExample
 
 
 _NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")

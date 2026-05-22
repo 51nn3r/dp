@@ -1,8 +1,8 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from data.arithmetic import ArithmeticDatasetGenerator, ArithmeticExample
-from data.jsonl_io import save_examples
+from benchmarking.arithmetic import ArithmeticDatasetGenerator, ArithmeticExample
+from benchmarking.jsonl_io import save_examples
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
