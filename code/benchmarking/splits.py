@@ -47,20 +47,20 @@ def save_splits(
 
 
 SMALL_SPLITS: dict[str, SplitSpec] = {
-    "train": SplitSpec(size=1000, n_ops_min=1, n_ops_max=3, operand_min=1, operand_max=9),
-    "validation": SplitSpec(size=200, n_ops_min=1, n_ops_max=3, operand_min=1, operand_max=9),
-    "test_id": SplitSpec(size=300, n_ops_min=1, n_ops_max=3, operand_min=1, operand_max=9),
-    "test_ood_depth": SplitSpec(size=300, n_ops_min=4, n_ops_max=6, operand_min=1, operand_max=9),
-    "test_ood_value": SplitSpec(size=300, n_ops_min=1, n_ops_max=3, operand_min=10, operand_max=99),
-    "test_ood_both": SplitSpec(size=300, n_ops_min=4, n_ops_max=6, operand_min=10, operand_max=99),
+    "train": SplitSpec(size=100, n_ops_min=1, n_ops_max=3, operand_min=1, operand_max=9),
+    "validation": SplitSpec(size=20, n_ops_min=1, n_ops_max=3, operand_min=1, operand_max=9),
+    "test_id": SplitSpec(size=30, n_ops_min=1, n_ops_max=3, operand_min=1, operand_max=9),
+    "test_ood_depth": SplitSpec(size=30, n_ops_min=4, n_ops_max=6, operand_min=1, operand_max=9),
+    "test_ood_value": SplitSpec(size=30, n_ops_min=1, n_ops_max=3, operand_min=10, operand_max=99),
+    "test_ood_both": SplitSpec(size=30, n_ops_min=4, n_ops_max=6, operand_min=10, operand_max=99),
 }
 
 
 LARGE_SPLITS: dict[str, SplitSpec] = {
-    "train": SplitSpec(size=10_000, n_ops_min=1, n_ops_max=3, operand_min=1, operand_max=9),
-    "validation": SplitSpec(size=1_000, n_ops_min=1, n_ops_max=3, operand_min=1, operand_max=9),
-    "test_id": SplitSpec(size=1_000, n_ops_min=1, n_ops_max=3, operand_min=1, operand_max=9),
-    "test_ood_depth": SplitSpec(size=1_000, n_ops_min=4, n_ops_max=6, operand_min=1, operand_max=9),
-    "test_ood_value": SplitSpec(size=1_000, n_ops_min=1, n_ops_max=3, operand_min=10, operand_max=99),
-    "test_ood_both": SplitSpec(size=1_000, n_ops_min=4, n_ops_max=6, operand_min=10, operand_max=99),
+    "train": SplitSpec(size=1000, n_ops_min=1, n_ops_max=3, operand_min=1, operand_max=9),
+    "validation": SplitSpec(size=100, n_ops_min=1, n_ops_max=3, operand_min=1, operand_max=9),
+    "test_id": SplitSpec(size=100, n_ops_min=1, n_ops_max=3, operand_min=1, operand_max=9),
+    "test_ood_depth": SplitSpec(size=100, n_ops_min=4, n_ops_max=6, operand_min=1, operand_max=9),
+    "test_ood_value": SplitSpec(size=100, n_ops_min=1, n_ops_max=3, operand_min=10, operand_max=99),
+    "test_ood_both": SplitSpec(size=100, n_ops_min=4, n_ops_max=6, operand_min=10, operand_max=99),
 }

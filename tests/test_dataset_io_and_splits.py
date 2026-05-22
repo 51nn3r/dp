@@ -87,8 +87,8 @@ class TestBuildSplits:
         assert queries_a != queries_b
 
     def test_large_splits_config_sizes(self):
-        assert LARGE_SPLITS["train"].size == 10_000
-        assert LARGE_SPLITS["validation"].size == 1_000
+        assert LARGE_SPLITS["train"].size == 1000
+        assert LARGE_SPLITS["validation"].size == 100
 
 
 class TestSaveSplits:
