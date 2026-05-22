@@ -1,4 +1,4 @@
-from datasets.arithmetic import ArithmeticExample
+from data.arithmetic import ArithmeticExample
 from evaluation.metrics import AnswerExtractor, Prediction, make_prediction
 from nn.providers.local.local_qa_model import LocalQAModel
 

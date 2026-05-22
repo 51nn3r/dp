@@ -1,6 +1,6 @@
 import pytest
 
-from datasets.arithmetic import (
+from data.arithmetic import (
     ArithmeticDatasetGenerator,
     ArithmeticExample,
     BinaryOpNode,

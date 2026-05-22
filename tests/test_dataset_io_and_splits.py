@@ -1,8 +1,8 @@
 import pytest
 
-from datasets.arithmetic import ArithmeticDatasetGenerator, ArithmeticExample
-from datasets.jsonl_io import load_examples, save_examples
-from datasets.splits import (
+from data.arithmetic import ArithmeticDatasetGenerator, ArithmeticExample
+from data.jsonl_io import load_examples, save_examples
+from data.splits import (
     LARGE_SPLITS,
     SMALL_SPLITS,
     SplitSpec,
