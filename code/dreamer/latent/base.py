@@ -89,8 +89,7 @@ class LatentTrace:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StateReconstruction:
     item_type_logits: torch.Tensor
-    text_token_logits: torch.Tensor          # [..., L_max, M, V] — BERT-MLM logits
-    feature_reco: torch.Tensor
+    text_token_logits: torch.Tensor          # [..., n_groups, M, V] — BERT-MLM logits
     mask_logits: torch.Tensor | None = None
     cell_reco: torch.Tensor | None = None
     metadata: dict = field(default_factory=dict)

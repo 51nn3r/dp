@@ -43,7 +43,6 @@ class HybridAttentionReconstructionLoss(nn.Module):
         reconstruction: StateReconstruction,
         target_item_type_ids: torch.Tensor,
         target_token_ids: torch.Tensor,
-        target_features: torch.Tensor,
         target_mask: torch.Tensor,
     ) -> torch.Tensor:
         item_type_loss = F.cross_entropy(
@@ -58,16 +57,12 @@ class HybridAttentionReconstructionLoss(nn.Module):
             target_token_ids.reshape(-1),
             ignore_index=-100,
         )
-        feature_loss = F.mse_loss(
-            reconstruction.feature_reco[target_mask],
-            target_features[target_mask],
-        )
         mask_loss = F.binary_cross_entropy_with_logits(
             reconstruction.mask_logits,
             target_mask.to(reconstruction.mask_logits.dtype),
         )
 
-        return item_type_loss + text_loss + feature_loss + mask_loss
+        return item_type_loss + text_loss + mask_loss
 
 
 class HybridAttentionLatentSpace(LatentSpace):
@@ -165,7 +160,6 @@ class HybridAttentionLatentSpace(LatentSpace):
         self.reconstructor = AttentionSequenceReconstructor(
             depth=depth,
             num_item_types=NUM_ITEM_TYPES,
-            feature_dim=TEXT_FEATURE_DIM,
             lm_hidden_size=lm_hidden_size,
             lm_head=lm_head,
             max_out_time_steps=max_out_time_steps,
@@ -267,7 +261,6 @@ class HybridAttentionLatentSpace(LatentSpace):
         return StateReconstruction(
             item_type_logits=recon.item_type_logits.squeeze(0),
             text_token_logits=recon.text_token_logits.squeeze(0),
-            feature_reco=recon.feature_reco.squeeze(0),
             mask_logits=recon.mask_logits.squeeze(0) if recon.mask_logits is not None else None,
         )
 
@@ -277,8 +270,7 @@ class HybridAttentionLatentSpace(LatentSpace):
         target: State,
     ) -> torch.Tensor:
         device = self._device()
-        dtype = self.global_position_embedding.weight.dtype
-        item_types, texts = self._flatten_state_windows(target)
+        item_types, _ = self._flatten_state_windows(target)
 
         target_item_type_ids = torch.as_tensor(
             [ITEM_TYPE_TO_ID[it] for it in item_types],
@@ -286,9 +278,6 @@ class HybridAttentionLatentSpace(LatentSpace):
             device=device,
         )
         target_token_ids = self._tokenize_groups(target, device)
-        target_features = torch.stack([
-            self.feature_extractor.extract_text_features(t) for t in texts
-        ]).to(device=device, dtype=dtype)
         target_mask = torch.as_tensor(
             [it != PAD for it in item_types],
             dtype=torch.bool,
@@ -299,7 +288,6 @@ class HybridAttentionLatentSpace(LatentSpace):
             reconstruction=reconstruction,
             target_item_type_ids=target_item_type_ids,
             target_token_ids=target_token_ids,
-            target_features=target_features,
             target_mask=target_mask,
         )
 

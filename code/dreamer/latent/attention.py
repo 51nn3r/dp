@@ -107,7 +107,6 @@ class AttentionSequenceReconstructor(nn.Module):
         self,
         depth: int,
         num_item_types: int,
-        feature_dim: int,
         lm_hidden_size: int,
         lm_head: nn.Module,
         max_out_time_steps: int,
@@ -123,7 +122,6 @@ class AttentionSequenceReconstructor(nn.Module):
             raise ValueError("group_layout must be non-empty")
 
         self.item_type_head = nn.Linear(depth, num_item_types)
-        self.feature_head = nn.Linear(depth, feature_dim)
         self.mask_head = nn.Linear(depth, 1)
         self.max_out_time_steps = max_out_time_steps
         self.group_layout = tuple(group_layout)
@@ -173,6 +171,5 @@ class AttentionSequenceReconstructor(nn.Module):
         return StateReconstruction(
             item_type_logits=self.item_type_head(sequence),
             text_token_logits=text_token_logits,
-            feature_reco=self.feature_head(sequence),
             mask_logits=self.mask_head(sequence).squeeze(-1),
         )
