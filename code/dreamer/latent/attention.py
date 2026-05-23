@@ -113,13 +113,16 @@ class AttentionSequenceReconstructor(nn.Module):
         super().__init__()
         self.item_type_head = nn.Linear(depth, num_item_types)
         self.text_embedding_head = nn.Linear(depth, embedding_dim)
+        self.text_embedding_norm = nn.LayerNorm(embedding_dim)
         self.feature_head = nn.Linear(depth, feature_dim)
         self.mask_head = nn.Linear(depth, 1)
 
     def forward(self, sequence: torch.Tensor, mask: torch.Tensor) -> StateReconstruction:
+        # LayerNorm on text-embedding output so its scale matches the LN'd target
+        text_emb = self.text_embedding_norm(self.text_embedding_head(sequence))
         return StateReconstruction(
             item_type_logits=self.item_type_head(sequence),
-            text_embedding_reco=self.text_embedding_head(sequence),
+            text_embedding_reco=text_emb,
             feature_reco=self.feature_head(sequence),
             mask_logits=self.mask_head(sequence).squeeze(-1),
         )
