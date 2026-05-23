@@ -70,20 +70,31 @@ class LLMCellActor(CellSelector):
 
         prompt = self.prompt_builder.build(state, plan_text)
         answer = self.qa_model.answer(prompt)
-        cell_idx = self._parse_cell_idx(answer)
+        cell_idx, raw_idx = self._parse_cell_idx(answer, state)
+        meta = {"raw_answer": answer}
+        if raw_idx != cell_idx:
+            meta["raw_idx"] = raw_idx
+            meta["out_of_range"] = True
 
-        return ActorDecision(cell_idx=cell_idx, metadata={"raw_answer": answer})
+        return ActorDecision(cell_idx=cell_idx, metadata=meta)
 
-    def _parse_cell_idx(self, answer: str) -> int:
+    def _parse_cell_idx(self, answer: str, state: State) -> tuple[int, int]:
+        # small LLMs frequently output out-of-range or junk; fall back to first_empty
         match = self._CELL_IDX_RE.search(answer)
         if match is None:
-            raise ValueError(f"could not parse cell_idx from: {answer!r}")
+            return self._first_empty(state), -1
 
         idx = int(match.group())
-        if not 0 <= idx < self.n_cells:
-            raise ValueError(f"cell_idx {idx} out of range [0, {self.n_cells})")
+        if 0 <= idx < self.n_cells:
+            return idx, idx
+        # out-of-range — pick first empty cell so the rollout keeps going
+        return self._first_empty(state), idx
 
-        return idx
+    def _first_empty(self, state: State) -> int:
+        for i, cell in enumerate(state.cells):
+            if cell == "":
+                return i
+        return state.step_idx % self.n_cells
 
 
 class Actor(nn.Module):
