@@ -50,6 +50,10 @@ class DreamerRolloutRunner:
             ))
             state = next_state
 
+            # early stop: scorer already returns 1.0 → no point spending more LLM calls
+            if self._is_solved(query, steps, state):
+                break
+
         trace = EpisodeTrace(
             query=query,
             steps=steps,
@@ -66,3 +70,18 @@ class DreamerRolloutRunner:
                 return cell
 
         return None
+
+    def _is_solved(
+        self,
+        query: str,
+        steps: list[StepTrace],
+        state: State,
+    ) -> bool:
+        interim = EpisodeTrace(
+            query=query,
+            steps=steps,
+            final_state=state,
+            final_answer=self._extract_answer(state),
+        )
+
+        return self.scorer.score_trace(interim) == 1.0

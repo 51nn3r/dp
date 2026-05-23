@@ -9,6 +9,30 @@ from dreamer.traces import EpisodeTrace, StepTrace
 from nn.providers.local.local_qa_model import LocalQAModel
 
 
+def _extract_answer(state: State) -> str | None:
+    for cell in reversed(state.cells):
+        if cell.strip():
+            return cell
+
+    return None
+
+
+def _is_solved(
+    scorer: Scorer,
+    query: str,
+    steps: list[StepTrace],
+    state: State,
+) -> bool:
+    interim = EpisodeTrace(
+        query=query,
+        steps=steps,
+        final_state=state,
+        final_answer=_extract_answer(state),
+    )
+
+    return scorer.score_trace(interim) == 1.0
+
+
 class BatchedDreamerRolloutRunner:
     """Parallel rollouts: N queries, batched LLM calls per phase."""
 
@@ -76,6 +100,9 @@ class BatchedDreamerRolloutRunner:
                         next_state=next_state,
                     ))
                     states[i] = next_state
+                    # early stop: mark this rollout done if the answer is already correct
+                    if _is_solved(self.scorer, queries[i], traces[i], states[i]):
+                        states[i] = dataclasses.replace(states[i], done=True)
 
                 tick += 1
                 task.progress(tick, tick, msg=f'active={len(active)}')
@@ -86,17 +113,9 @@ class BatchedDreamerRolloutRunner:
                 query=query,
                 steps=traces[i],
                 final_state=states[i],
-                final_answer=self._extract_answer(states[i]),
+                final_answer=_extract_answer(states[i]),
             )
             trace = dataclasses.replace(trace, final_score=self.scorer.score_trace(trace))
             results.append(trace)
 
         return results
-
-    @staticmethod
-    def _extract_answer(state: State) -> str | None:
-        for cell in reversed(state.cells):
-            if cell.strip():
-                return cell
-
-        return None
