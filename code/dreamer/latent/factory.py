@@ -3,6 +3,7 @@ from dreamer.latent.features import ArithmeticFeatureExtractor, SequenceItemBuil
 from dreamer.latent.hybrid_attention_latent import HybridAttentionLatentSpace
 from dreamer.latent.windowing import WindowingConfig, WindowingFactory
 from nn.interfaces.embedding_model import EmbeddingModel
+from nn.providers.local.local_model_loader import LocalModelBundle
 
 
 class LatentSpaceFactory:
@@ -16,11 +17,13 @@ class LatentSpaceFactory:
         feature_extractor: ArithmeticFeatureExtractor | None = None,
         sequence_item_builder: SequenceItemBuilder | None = None,
         windowing_factory: WindowingFactory | None = None,
+        causal_lm_bundle: LocalModelBundle | None = None,
     ):
         self.embedding_model = embedding_model
         self.feature_extractor = feature_extractor or ArithmeticFeatureExtractor()
         self.sequence_item_builder = sequence_item_builder or SequenceItemBuilder()
         self.windowing_factory = windowing_factory or WindowingFactory()
+        self.causal_lm_bundle = causal_lm_bundle
 
     def build(self, config: dict) -> LatentSpace:
         space_type = config["type"]
@@ -42,6 +45,19 @@ class LatentSpaceFactory:
     ) -> HybridAttentionLatentSpace:
         if self.embedding_model is None:
             raise ValueError("hybrid_attention latent space requires embedding_model")
+        if self.causal_lm_bundle is None:
+            raise ValueError(
+                "hybrid_attention latent space requires causal_lm_bundle "
+                "(for tokenizer + tied lm_head in BERT-MLM reconstructor)"
+            )
+
+        lm_head = self.causal_lm_bundle.model.get_output_embeddings()
+        if lm_head is None:
+            raise ValueError(
+                f"causal LM {self.causal_lm_bundle.model_name_or_path!r} has no "
+                f"output embeddings (get_output_embeddings() returned None)"
+            )
+        lm_hidden_size = self.causal_lm_bundle.model.config.hidden_size
 
         return HybridAttentionLatentSpace(
             embedding_model=self.embedding_model,
@@ -57,6 +73,10 @@ class LatentSpaceFactory:
             n_cells=config["n_cells"],
             local_context_size=config["local_context_size"],
             memory_steps=config["memory_steps"],
+            tokenizer=self.causal_lm_bundle.tokenizer,
+            lm_head=lm_head,
+            lm_hidden_size=lm_hidden_size,
+            max_out_time_steps=config["max_out_time_steps"],
             attention_layers=config.get("attention_layers", 2),
             attention_heads=config.get("attention_heads", 4),
             dropout=config.get("dropout", 0.0),

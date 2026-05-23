@@ -107,22 +107,72 @@ class AttentionSequenceReconstructor(nn.Module):
         self,
         depth: int,
         num_item_types: int,
-        embedding_dim: int,
         feature_dim: int,
+        lm_hidden_size: int,
+        lm_head: nn.Module,
+        max_out_time_steps: int,
+        group_layout: list[tuple[int, int]],
+        bert_layers: int = 2,
+        bert_heads: int = 4,
+        dropout: float = 0.0,
     ):
         super().__init__()
+        if max_out_time_steps < 1:
+            raise ValueError(f"max_out_time_steps must be >= 1, got {max_out_time_steps}")
+        if not group_layout:
+            raise ValueError("group_layout must be non-empty")
+
         self.item_type_head = nn.Linear(depth, num_item_types)
-        self.text_embedding_head = nn.Linear(depth, embedding_dim)
-        self.text_embedding_norm = nn.LayerNorm(embedding_dim)
         self.feature_head = nn.Linear(depth, feature_dim)
         self.mask_head = nn.Linear(depth, 1)
+        self.max_out_time_steps = max_out_time_steps
+        self.group_layout = tuple(group_layout)
+        # per-position Linear: each output BPE position has its own unfold from a slot.
+        # group reconstruction sums per-position outputs across slots in the group.
+        self.position_unfolders = nn.ModuleList([
+            nn.Linear(depth, depth) for _ in range(max_out_time_steps)
+        ])
+        self.text_bert = AttentionStack(
+            depth=depth,
+            n_layers=bert_layers,
+            n_heads=bert_heads,
+            dropout=dropout,
+        )
+        self.lm_proj = nn.Linear(depth, lm_hidden_size)
+        # lm_head is tied to the LLM's output embedding; passed in frozen
+        self.lm_head = lm_head
 
     def forward(self, sequence: torch.Tensor, mask: torch.Tensor) -> StateReconstruction:
-        # LayerNorm on text-embedding output so its scale matches the LN'd target
-        text_emb = self.text_embedding_norm(self.text_embedding_head(sequence))
+        # sequence: [B, L_max, D]; mask: [B, L_max] (used for non-text heads only)
+        b, l, d = sequence.shape
+        m = self.max_out_time_steps
+
+        # expand every slot to M positions via per-position Linears
+        unfolded = torch.stack(
+            [head(sequence) for head in self.position_unfolders],
+            dim=2,
+        )  # [B, L_max, M, D]
+        # group sum-pool: combine slots that belong to the same item (query, cell_i)
+        group_feats = torch.stack(
+            [unfolded[:, start:start + length, :, :].sum(dim=1) for start, length in self.group_layout],
+            dim=1,
+        )  # [B, n_groups, M, D]
+        n_g = group_feats.shape[1]
+
+        bert_in = group_feats.reshape(b * n_g, m, d)
+        # no attention mask inside BERT: all M positions are valid; loss-side
+        # ignore_index=-100 trims gradient to the real BPE prefix per item
+        full_mask = torch.ones(b * n_g, m, dtype=torch.bool, device=sequence.device)
+        bert_out = self.text_bert(bert_in, full_mask)  # [B*n_groups, M, D]
+        proj = self.lm_proj(bert_out)                  # [B*n_groups, M, H]
+        # cast proj to lm_head dtype (LLM is often fp16, reconstructor is fp32)
+        lm_dtype = next(self.lm_head.parameters()).dtype
+        logits = self.lm_head(proj.to(lm_dtype))       # [B*n_groups, M, V]
+        text_token_logits = logits.reshape(b, n_g, m, logits.shape[-1])
+
         return StateReconstruction(
             item_type_logits=self.item_type_head(sequence),
-            text_embedding_reco=text_emb,
+            text_token_logits=text_token_logits,
             feature_reco=self.feature_head(sequence),
             mask_logits=self.mask_head(sequence).squeeze(-1),
         )

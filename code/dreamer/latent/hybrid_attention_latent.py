@@ -31,7 +31,6 @@ from dreamer.latent.windowing import (
     HybridWindowedItemEncoder,
     WindowSelectionStrategy,
     WindowSpec,
-    embed_texts,
 )
 from dreamer.traces import EpisodeTrace, StepTrace
 from nn.interfaces.embedding_model import EmbeddingModel
@@ -43,7 +42,7 @@ class HybridAttentionReconstructionLoss(nn.Module):
         self,
         reconstruction: StateReconstruction,
         target_item_type_ids: torch.Tensor,
-        target_text_embeddings: torch.Tensor,
+        target_token_ids: torch.Tensor,
         target_features: torch.Tensor,
         target_mask: torch.Tensor,
     ) -> torch.Tensor:
@@ -51,9 +50,13 @@ class HybridAttentionReconstructionLoss(nn.Module):
             reconstruction.item_type_logits[target_mask],
             target_item_type_ids[target_mask],
         )
-        text_emb_loss = F.mse_loss(
-            reconstruction.text_embedding_reco[target_mask],
-            target_text_embeddings[target_mask],
+        # BERT-MLM text loss: flatten [B, L_max, M] → [B*L_max*M], ignore_index=-100 skips
+        # padded BPE positions and PAD-slot rows (their targets are all -100)
+        logits = reconstruction.text_token_logits
+        text_loss = F.cross_entropy(
+            logits.reshape(-1, logits.shape[-1]).float(),
+            target_token_ids.reshape(-1),
+            ignore_index=-100,
         )
         feature_loss = F.mse_loss(
             reconstruction.feature_reco[target_mask],
@@ -64,7 +67,7 @@ class HybridAttentionReconstructionLoss(nn.Module):
             target_mask.to(reconstruction.mask_logits.dtype),
         )
 
-        return item_type_loss + text_emb_loss + feature_loss + mask_loss
+        return item_type_loss + text_loss + feature_loss + mask_loss
 
 
 class HybridAttentionLatentSpace(LatentSpace):
@@ -83,6 +86,10 @@ class HybridAttentionLatentSpace(LatentSpace):
         n_cells: int,
         local_context_size: int,
         memory_steps: int,
+        tokenizer,
+        lm_head: nn.Module,
+        lm_hidden_size: int,
+        max_out_time_steps: int,
         attention_layers: int = 2,
         attention_heads: int = 4,
         dropout: float = 0.0,
@@ -141,11 +148,31 @@ class HybridAttentionLatentSpace(LatentSpace):
             dropout=dropout,
         )
         self.cell_pooler = AttentionPooler(depth=depth)
+        # freeze lm_head (tied with LLM output embeddings) so reconstructor doesn't drift it
+        for p in lm_head.parameters():
+            p.requires_grad_(False)
+
+        self.tokenizer = tokenizer
+        self.max_out_time_steps = max_out_time_steps
+        # group layout matches SequenceItemBuilder.state_to_items order: query + n_cells cells
+        group_layout: list[tuple[int, int]] = [(0, query_spec.output_steps)]
+        offset = query_spec.output_steps
+        for _ in range(n_cells):
+            group_layout.append((offset, cell_spec.output_steps))
+            offset += cell_spec.output_steps
+
+        self.group_layout = tuple(group_layout)
         self.reconstructor = AttentionSequenceReconstructor(
             depth=depth,
             num_item_types=NUM_ITEM_TYPES,
-            embedding_dim=embedding_dim,
             feature_dim=TEXT_FEATURE_DIM,
+            lm_hidden_size=lm_hidden_size,
+            lm_head=lm_head,
+            max_out_time_steps=max_out_time_steps,
+            group_layout=list(self.group_layout),
+            bert_layers=attention_layers,
+            bert_heads=attention_heads,
+            dropout=dropout,
         )
         self.reconstruction_loss_module = HybridAttentionReconstructionLoss()
         # h_0 — learnable initial memory shared across all traces
@@ -239,7 +266,7 @@ class HybridAttentionLatentSpace(LatentSpace):
 
         return StateReconstruction(
             item_type_logits=recon.item_type_logits.squeeze(0),
-            text_embedding_reco=recon.text_embedding_reco.squeeze(0),
+            text_token_logits=recon.text_token_logits.squeeze(0),
             feature_reco=recon.feature_reco.squeeze(0),
             mask_logits=recon.mask_logits.squeeze(0) if recon.mask_logits is not None else None,
         )
@@ -258,9 +285,7 @@ class HybridAttentionLatentSpace(LatentSpace):
             dtype=torch.long,
             device=device,
         )
-        target_text_embeddings = embed_texts(
-            self.embedding_model, texts, device, dtype,
-        ).detach()
+        target_token_ids = self._tokenize_groups(target, device)
         target_features = torch.stack([
             self.feature_extractor.extract_text_features(t) for t in texts
         ]).to(device=device, dtype=dtype)
@@ -273,10 +298,28 @@ class HybridAttentionLatentSpace(LatentSpace):
         return self.reconstruction_loss_module(
             reconstruction=reconstruction,
             target_item_type_ids=target_item_type_ids,
-            target_text_embeddings=target_text_embeddings,
+            target_token_ids=target_token_ids,
             target_features=target_features,
             target_mask=target_mask,
         )
+
+    def _tokenize_groups(self, state: State, device: torch.device) -> torch.Tensor:
+        # one row per group (query + n_cells), padded to max_out_time_steps with -100
+        m = self.max_out_time_steps
+        items = self.sequence_item_builder.state_to_items(state)
+        rows = torch.full((len(self.group_layout), m), -100, dtype=torch.long, device=device)
+        for g, item in enumerate(items[:len(self.group_layout)]):
+            if not item.text:
+                continue
+
+            ids = self.tokenizer.encode(item.text, add_special_tokens=False)
+            if not ids:
+                continue
+
+            n = min(len(ids), m)
+            rows[g, :n] = torch.as_tensor(ids[:n], dtype=torch.long, device=device)
+
+        return rows
 
     def _encode_state_items(self, state: State) -> tuple[torch.Tensor, torch.Tensor]:
         items = self.sequence_item_builder.state_to_items(state)

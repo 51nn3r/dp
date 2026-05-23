@@ -253,22 +253,26 @@ target: done flag
 loss:   BCE(ĉ_t, done_t)
 ```
 
-**Reconstructor (anchor):**
+**Reconstructor (anchor, BERT-MLM-style):**
 ```python
 z_t_padded ∈ [L_max, D]              ← pad z_t до фиксированного L_max
 attn_mask  ∈ [L_max]                  ← 1 на реальных токенах
-recon      = BERTLikeTransformer(z_t_padded, attn_mask) ∈ [L_max, E]
-target     = LocalEmbeddingModel.embed(query + cells) → padded ∈ [L_max, E]
-L_recon    = MSE(recon[mask], target[mask])
+encoded    = BERTLikeTransformer(z_t_padded, attn_mask) ∈ [L_max, D]
+proj       = Linear(D, H)(encoded)                     ∈ [L_max, H]   # H = LLM hidden_size
+logits     = LLM.lm_head(proj)                         ∈ [L_max, V]   # V = vocab_size; tied weights, frozen
+target     = tokenizer(query + cells, per slot/window) ∈ [L_max] (long)
+L_recon    = F.cross_entropy(logits[mask], target[mask])               # bounded в [0, log V]
 ```
 Реконструируется только z-часть. h не имеет якоря — учится свободно через градиенты от reward/transition/continue/actor/OMI.
+
+**Почему BERT-MLM а не MSE-в-embedding-space.** Anchor должен быть bounded by design. Continuous regression в raw embedding-space (`MSE(recon_vec, raw_embed)`) технически тот же тип loss'а, что у Dreamer-VAE pixel-recon, но raw LLM embeddings имеют scale ~100 на канал и dim ~2048 — MSE между двумя такими тензорами без выравнивания scale'ов нестабилен и доминирует WM total loss. BERT-MLM (vocab-level cross-entropy) bounded by softmax + log: `L_recon ∈ [0, log V]`. Tied lm_head из LLM экономит ~75MB параметров и даёт already-trained проекцию в vocab. Обучаемая часть — только `proj: Linear(D, H)` (~256k параметров).
 
 **Полный loss WorldModel'а:**
 ```
 L_WM = λ_transition · MSE(z_{t+1}_pred, z_{t+1}_encoded)
      + λ_reward     · MSE(r̂_t, φ[t])
      + λ_continue   · BCE(ĉ_t, done_t)
-     + λ_recon      · L_recon
+     + λ_recon      · L_recon                ← CE, bounded в [0, log V]
 ```
 
 `λ_transition` касается **только z-части**; на h transition supervised loss'а нет.
@@ -433,7 +437,42 @@ for trace in batch:
 
 Среда участвует **только** в шаге 1 (Shapley scenarios) и в inference (real rollout, до батча).
 
-### 1.14. OMI input composition
+### 1.14. Батчи и gradient accumulation
+
+LLM-вызовы (planner + result) — главный bottleneck по латентности. WM/Actor/OMI на латентах дёшевы, но MSE/CE по `[T_steps · L_max · D]` тензорам легко OOM'ит на T4/L4 при `D=2048`. Чтобы влезать в один GPU при разумном `batch_size`, оба горячих участка работают с micro-батчами и accumulate-gradient'ом.
+
+**Inference / Shapley executor — батчи запросов в LLM.**
+- `BatchedActionScenarioExecutor` собирает все одношаговые LLM-вызовы (planner для текущих сред, result для выбранных ячеек) поперёк сценариев и эпизодов и шлёт их одним вызовом `LLM.batch_answer(prompts, max_batch=K)`.
+- `BatchedDreamerRolloutRunner` так же шлёт `B` rollout'ов параллельно: на каждом шаге `t` собирает `B` planner-промптов, прокидывает их через LLM одним батч-вызовом, потом одним батчем — `B` result-промптов.
+- `LocalQAModel.batch_answer(prompts, max_batch=K)` режет любой батч на под-батчи размера `K`, прогоняет через `model.generate(...)` и склеивает обратно. Гарантия: сколько бы prompt'ов ни пришло, в `generate(...)` уходит не больше `K`. Параметр `K = llm_max_batch` в CONFIG'е калибруется под доступную VRAM (на L4 идёт `K=10` с `max_new_tokens=64`).
+- `do_sample=False` (greedy) — обязательно при батчевом decoding'е, иначе результаты non-deterministic по позиции в батче.
+
+**Trainer'ы — micro-backward per step.**
+
+Накопленные за rollout активации Transformer'ов растут как `O(T · L_max · D · n_layers)`. При `T=10, L_max=64, D=128, n_layers=4` и нескольких трейсах в батче FP32 forward тяжёлый, но влезает; полный backward от `L_WM_total` поверх такого forward'а — нет (наблюдалось `~300GB activations` для LLM-trainer). Поэтому оба тяжёлых trainer'а делают **micro-backward**: считают per-step loss, сразу `backward()`, освобождают граф, переходят к следующему шагу. В конце эпохи один `optimizer.step()` + `zero_grad()`.
+
+`WorldModelTrainer.train_step`:
+```python
+opt.zero_grad()
+for t in range(T):
+    L_t = λ_t · MSE(z_pred_t, z_target_t)
+        + λ_r · MSE(r̂_t, φ[t])
+        + λ_c · BCE(ĉ_t, done_t)
+        + λ_recon · L_recon_t                # CE по vocab, см. § 1.8
+    L_t.backward()                            # граф для шага t освобождается
+clip_grad_norm_(wm.parameters(), max_norm=1.0)
+opt.step()
+```
+
+`LLMTraceGradientTrainer.train_step` — то же самое, но per-step loss считается через soft-token forward LLM + frozen OMI (см. § 1.13, шаг 4). Без grad accum активации одного шага уже близки к OOM'у на L4.
+
+**Эквивалентность.** Micro-backward даёт **тот же градиент**, что один `loss = sum(L_t).backward()` (свойство линейности `∂/∂θ`). Numerically/математически идентично — разница только в peak memory. Это значит, что **micro-backward не лечит** проблему "loss взрывается": если raw scale L_t слишком большой, accumulate не спасёт. Нужны архитектурные ограничения (bounded recon loss — § 1.8) и grad clipping.
+
+**Что НЕ батчуется.**
+- Shapley scenario executor по сценариям одного query (между сценариями есть кэш `(env_snapshot, partial_trace)` — параллельный прогон ломает совместное использование кэша). Батчуются только LLM-вызовы внутри executor'а — это даёт основной выигрыш.
+- Encoding `LocalEmbeddingModel.embed(...)` — уже батчевый по тексту, без специальной обвязки.
+
+### 1.15. OMI input composition
 
 ```
 plan_text   → SlidingWindow → plan_latent   ∈ [T_p, D]
@@ -448,7 +487,7 @@ V̂ = OMICritic_Transformer(omi_input).pool() → scalar
 
 Везде Transformer-блоки (multi-head attention + FFN). Без RNN.
 
-### 1.15. Component-level credit (future)
+### 1.16. Component-level credit (future)
 
 Расширение: разложить `φ[t]` на вклады отдельных компонентов `generate_plan` / `select_cell` / `generate_result`. Тип `ActionComponentMask` готов под это; partial masks в MVP-executor'е поднимают `NotImplementedError`. MC/Hierarchical Computor'ы упрощают это (можно сделать иерархию step → components).
 
@@ -500,14 +539,14 @@ V̂ = OMICritic_Transformer(omi_input).pool() → scalar
 - `Actor(nn.Module)` — одна голова `cell_head`: `forward(state_t, plan_latent_t) → cell_logits ∈ [C]`. Метод `select_cell(state_t, plan_latent_t) → (cell_idx, cell_logits)` для inference и rollout. Plan/result не предсказываются — они приходят от LLM как «часть среды».
 
 **`code/dreamer/omi_critic.py`**
-- `OMIInputComposer` — формирует `omi_input` по § 1.14.
+- `OMIInputComposer` — формирует `omi_input` по § 1.15.
 - `OMICritic(nn.Module)` — Transformer → scalar `V̂`.
 
 **`code/dreamer/world_model.py`**
 - `LatentTransitionModel(nn.Module)` — Transformer encoder; принимает `(state_t, plan_t, cell_t, result_t)`, возвращает `state_{t+1}` = `cat([h_{t+1}, z_{t+1}])`.
 - `RewardPredictor(nn.Module)` — на `(state_t, plan_t, cell_t, result_t) → scalar r̂_t`.
 - `ContinuePredictor(nn.Module)` — на `state_{t+1} → continue logit`.
-- `LatentReconstructor(nn.Module)` — BERT-like; pad-and-mask; реконструирует z-часть в embedding-пространство (§ 1.8).
+- `LatentReconstructor(nn.Module)` — BERT-MLM-style: pad-and-mask BERT-encoder поверх `z`, затем `Linear(D, H)` + tied `LLM.lm_head` (frozen), CE по vocab (§ 1.8).
 - `WorldModel(nn.Module)` — композирует выше; методы `transition`, `reward`, `continue_`, `reconstruct`, `forward` (полный шаг), `unroll` (по trace), `initial_h`.
 
 **`code/dreamer/imagination.py`**
@@ -522,18 +561,21 @@ V̂ = OMICritic_Transformer(omi_input).pool() → scalar
 
 **`code/dreamer/rollout.py`** — `DreamerRolloutRunner.run(query) → EpisodeTrace`. Реальный rollout по § 1.11.
 
+**`code/dreamer/batched_rollout.py`** — `BatchedDreamerRolloutRunner.run(queries) → list[EpisodeTrace]`. На каждом шаге собирает `B` planner-промптов в один batch-call, потом `B` result-промптов; см. § 1.14.
+
 **`code/dreamer/action_scenario_executor.py`** (Фаза 2)
 - `SequentialActionScenarioExecutor` — § 1.12. Зависимости: env, planner_qa_model, result_qa_model, actor, prompt_builders, scorer. Методы: `execute(scenarios) → dict[ScenarioId, float]`, `execute_one`, внутренние `_generate_plan`, `_select_cell`, `_generate_result`, `_extract_answer`. Prefix cache внутри `execute`.
-- (Future) `PrefixCachingActionScenarioExecutor`, `BatchedActionScenarioExecutor` — оптимизации.
+- `BatchedActionScenarioExecutor` — то же API, но одношаговые LLM-вызовы (planner + result) собираются поперёк сценариев одного query и шлются в `LLM.batch_answer(prompts, max_batch=K)` (см. § 1.14).
+- (Future) `PrefixCachingActionScenarioExecutor` — оптимизация.
 
 **`code/dreamer/real_shapley_targets.py`** (Фаза 3)
 - `RealCounterfactualShapleyTargetBuilder(computor, executor)` — `build(trace) → torch.Tensor`.
 
 **`code/dreamer/training.py`**
-- `WorldModelTrainer` — `train_step(trace_batch_with_phi)`; loss по § 1.8.
+- `WorldModelTrainer` — `train_step(trace_batch_with_phi)`; loss по § 1.8. Backward делается per-step (micro-backward, см. § 1.14), потом один `optimizer.step()` + grad clipping.
 - `ImaginationActorCriticTrainer` — `train_step(state_batch)`; imagination → OMI loss + actor loss.
-- `LLMTrainer` — `train_step(trace_batch)`; CE + OMI score, OMI frozen.
-- `DreamerTrainer` — оркестрирует: sample → shapley → WM → imagination AC → LLM.
+- `LLMTrainer` / `LLMTraceGradientTrainer` — `train_step(trace_batch)`; CE + OMI score, OMI frozen. Backward per-step (см. § 1.14).
+- `DreamerTrainer` — оркестрирует: sample → shapley → WM → imagination AC → LLM. Логирует фазы через `CLILogger` (см. § 2.2).
 
 `dreamer/shapley_targets.py` со старым `ShapleyTargetBuilder`/`StepValueFunction` **удаляется**.
 
@@ -578,7 +620,7 @@ V̂ = OMICritic_Transformer(omi_input).pool() → scalar
 
 **`code/nn/providers/local/local_model_loader.py`** — `LocalModelLoader`. Без изменений.
 
-**`code/nn/providers/local/local_qa_model.py`** — `LocalQAModel`: `answer`, `generate`, `forward_topk_embeddings`. Без структурных изменений. Будущее: batched `generate` для `BatchedActionScenarioExecutor`.
+**`code/nn/providers/local/local_qa_model.py`** — `LocalQAModel`: `answer`, `batch_answer(prompts, max_batch=K)`, `generate`, `forward_topk_embeddings`. `batch_answer` гарантирует, что в `model.generate(...)` не уходит больше `K` промптов за раз — режет батч на под-батчи и склеивает (см. § 1.14). Chat-template wrap делается внутри `_wrap_chat`. `do_sample=False` по умолчанию (greedy, чтобы результаты были стабильны по позиции в батче).
 
 **`code/nn/providers/local/local_embedding_model.py`** — `LocalEmbeddingModel` с `output_hidden_states=True`. Работает и с `AutoModel`, и с `AutoModelForCausalLM`.
 
