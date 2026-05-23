@@ -5,6 +5,7 @@ from torch.nn import functional as F
 
 from dreamer.action_scenario_executor import SequentialActionScenarioExecutor
 from dreamer.actor import Actor
+from dreamer.cli_logger import CLILogger
 from dreamer.imagination import ImaginationRunner
 from dreamer.latent.base import LatentSpace, LatentState
 from dreamer.model_factory import DreamerComponents
@@ -298,6 +299,7 @@ class DreamerTrainer:
         actor_critic_trainer: ImaginationActorCriticTrainer,
         batch_size: int = 4,
         llm_trace_trainer=None,
+        logger: CLILogger | None = None,
     ):
         if batch_size < 1:
             raise ValueError(f"batch_size must be >= 1, got {batch_size}")
@@ -310,6 +312,7 @@ class DreamerTrainer:
         self.actor_critic_trainer = actor_critic_trainer
         self.llm_trace_trainer = llm_trace_trainer
         self.batch_size = batch_size
+        self.logger = logger or CLILogger(enabled=False)
 
     def train_step(self, query: str) -> dict:
         # legacy single-query API: 1 rollout + 1 training pass
@@ -328,20 +331,27 @@ class DreamerTrainer:
             metrics["skipped"] = True
             return metrics
 
-        # sample traces; compute Shapley phi if builder provided (otherwise vanilla sparse)
         traces = self.replay_buffer.sample(self.batch_size)
         if self.shapley_target_builder is None:
             annotated = traces
         else:
-            annotated = [t.with_phi(self.shapley_target_builder.build(t)) for t in traces]
+            with self.logger.task(f'shapley phi (n_traces={len(traces)})'):
+                annotated = [t.with_phi(self.shapley_target_builder.build(t)) for t in traces]
 
-        # re-encode (fresh latent_space weights → must encode every step)
-        batch = self.trace_replayer.encode(annotated)
-        metrics["world_model"] = self.world_model_trainer.train_step(batch)
-        metrics["actor_critic"] = self.actor_critic_trainer.train_step(batch)
+        with self.logger.task('encode latent'):
+            batch = self.trace_replayer.encode(annotated)
+
+        with self.logger.task('WM train'):
+            metrics["world_model"] = self.world_model_trainer.train_step(batch)
+
+        with self.logger.task('AC train (imagination)'):
+            metrics["actor_critic"] = self.actor_critic_trainer.train_step(batch)
+
         if self.llm_trace_trainer is not None:
-            metrics["llm"] = self.llm_trace_trainer.train_step(
-                traces=batch.traces, latent_traces=batch.latent_traces,
-            )
+            n_micro = sum(len(t.steps) for t in batch.traces)
+            with self.logger.task(f'LLM train (n_micro={n_micro})'):
+                metrics["llm"] = self.llm_trace_trainer.train_step(
+                    traces=batch.traces, latent_traces=batch.latent_traces,
+                )
 
         return metrics
