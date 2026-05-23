@@ -33,8 +33,15 @@ class XGBLoRALinear(nn.Module):
         self.scale = config.alpha / config.rank
         self.gate_scale = config.gate_scale
         self.dropout = nn.Dropout(config.dropout) if config.dropout > 0 else nn.Identity()
-        self.lora_a = nn.Linear(base.in_features, config.rank, bias=False)
-        self.lora_b = nn.Linear(config.rank, base.out_features, bias=False)
+        # LoRA params live in fp32 for Adam stability even when base is fp16 —
+        # fp16 LoRA + Adam reliably blows up after 1-2 steps on Qwen-class models
+        device = base.weight.device
+        self.lora_a = nn.Linear(
+            base.in_features, config.rank, bias=False, device=device, dtype=torch.float32,
+        )
+        self.lora_b = nn.Linear(
+            config.rank, base.out_features, bias=False, device=device, dtype=torch.float32,
+        )
         nn.init.kaiming_uniform_(self.lora_a.weight, a=math.sqrt(5))
         nn.init.zeros_(self.lora_b.weight)
         self.gate: torch.Tensor | float = 1.0
@@ -43,9 +50,16 @@ class XGBLoRALinear(nn.Module):
         self.gate = gate
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        lora_out = self.scale * self.lora_b(self.lora_a(self.dropout(x)))
+        base_out = self.base(x)
+        # LoRA path: x → fp32 → lora_a → lora_b → cast back to base dtype
+        x_fp32 = self.dropout(x).to(dtype=torch.float32)
+        lora_out = self.scale * self.lora_b(self.lora_a(x_fp32))
+        if isinstance(self.gate, torch.Tensor):
+            lora_out = lora_out * self.gate.to(dtype=lora_out.dtype)
+        else:
+            lora_out = lora_out * self.gate
 
-        return self.base(x) + self.gate_scale * self.gate * lora_out
+        return base_out + (self.gate_scale * lora_out).to(dtype=base_out.dtype)
 
 
 class XGBLoRAPatcher:
@@ -67,9 +81,8 @@ class XGBLoRAPatcher:
                 prev_requires_grad[name] = param.requires_grad
 
         for name, original in originals.items():
-            patched = XGBLoRALinear(original, config).to(
-                device=original.weight.device, dtype=original.weight.dtype,
-            )
+            # do NOT .to(dtype=base.dtype) here — that would also cast LoRA weights to fp16
+            patched = XGBLoRALinear(original, config)
             self._set_module(model, name, patched)
 
         if not config.train_base:
