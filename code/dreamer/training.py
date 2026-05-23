@@ -55,77 +55,87 @@ class WorldModelTrainer:
         if not batch.latent_traces:
             return {"skipped": True}
 
-        z_losses: list[torch.Tensor] = []
-        reward_losses: list[torch.Tensor] = []
-        continue_losses: list[torch.Tensor] = []
-        recon_losses: list[torch.Tensor] = []
+        n_micro = sum(len(t.steps) for t in batch.latent_traces if t.steps)
+        if n_micro == 0:
+            return {"skipped": True}
 
+        # one final-state recon per trace, on top of per-step recons
+        n_recon = n_micro + sum(1 for t in batch.latent_traces if t.steps)
+
+        self.optimizer.zero_grad()
+        z_sum = 0.0
+        reward_sum = 0.0
+        continue_sum = 0.0
+        recon_sum = 0.0
+
+        # micro-backward per step → peak memory = 1 WM fwd+bwd
         for trace, latent_trace in zip(batch.traces, batch.latent_traces):
             if not latent_trace.steps:
                 continue
 
-            phi = trace.phi  # may be None → falls back to terminal sparse reward
+            phi = trace.phi
+            n_steps = len(latent_trace.steps)
             for step_idx, (trace_step, latent_step) in enumerate(
                 zip(trace.steps, latent_trace.steps),
             ):
-                # teacher forcing: WM sees real prev_state and real action latents
                 next_state_pred, reward_pred, continue_logit_pred = self.world_model(
                     latent_step.prev_state,
                     latent_step.plan,
                     latent_step.selected_cell,
                     latent_step.result,
                 )
-                z_losses.append(F.mse_loss(
-                    next_state_pred.z, latent_step.next_state.z.detach(),
-                ))
+                z_loss = F.mse_loss(next_state_pred.z, latent_step.next_state.z.detach())
                 reward_target = self._reward_target(
-                    phi, step_idx, trace, len(latent_trace.steps), reward_pred,
+                    phi, step_idx, trace, n_steps, reward_pred,
                 )
-                reward_losses.append(F.mse_loss(reward_pred, reward_target))
+                reward_loss = F.mse_loss(reward_pred, reward_target)
                 continue_target = self._continue_target(
                     trace_step.next_state.done, continue_logit_pred,
                 )
-                continue_losses.append(F.binary_cross_entropy_with_logits(
+                continue_loss = F.binary_cross_entropy_with_logits(
                     continue_logit_pred, continue_target,
-                ))
-                recon = self.latent_space.reconstruct_state(latent_step.prev_state)
-                recon_losses.append(
-                    self.latent_space.reconstruction_loss(recon, trace_step.prev_state)
                 )
-            # also anchor the final_state through reconstruction
+                recon = self.latent_space.reconstruct_state(latent_step.prev_state)
+                recon_loss = self.latent_space.reconstruction_loss(recon, trace_step.prev_state)
+                step_total = self.losses.compute_total_loss(
+                    world_model_loss=z_loss,
+                    reward_loss=reward_loss,
+                    continue_loss=continue_loss,
+                    reconstruction_loss=recon_loss,
+                ) / n_micro
+                step_total.backward()
+
+                z_sum += float(z_loss.detach().item())
+                reward_sum += float(reward_loss.detach().item())
+                continue_sum += float(continue_loss.detach().item())
+                recon_sum += float(recon_loss.detach().item())
+            # anchor final state with its own recon micro-backward
             recon_final = self.latent_space.reconstruct_state(latent_trace.final_state)
-            recon_losses.append(
-                self.latent_space.reconstruction_loss(recon_final, trace.final_state)
+            recon_final_loss = self.latent_space.reconstruction_loss(
+                recon_final, trace.final_state,
             )
+            final_total = self.losses.compute_total_loss(
+                reconstruction_loss=recon_final_loss,
+            ) / n_micro
+            final_total.backward()
+            recon_sum += float(recon_final_loss.detach().item())
 
-        if not z_losses:
-            return {"skipped": True}
-
-        z_loss = torch.stack(z_losses).mean()
-        reward_loss = torch.stack(reward_losses).mean()
-        continue_loss = torch.stack(continue_losses).mean()
-        recon_loss = torch.stack(recon_losses).mean()
-        total = self.losses.compute_total_loss(
-            world_model_loss=z_loss,
-            reward_loss=reward_loss,
-            continue_loss=continue_loss,
-            reconstruction_loss=recon_loss,
-        )
-
-        self.optimizer.zero_grad()
-        total.backward()
-        # clip — recon over raw LLM embeddings can spike loss into the millions
         trainable = [p for group in self.optimizer.param_groups for p in group['params']]
         clipped_norm = float(torch.nn.utils.clip_grad_norm_(trainable, self.grad_clip_norm))
         self.optimizer.step()
 
+        z_mean = z_sum / n_micro
+        reward_mean = reward_sum / n_micro
+        continue_mean = continue_sum / n_micro
+        recon_mean = recon_sum / max(n_recon, 1)
         return {
-            "total_loss": float(total.detach().item()),
+            "total_loss": z_mean + reward_mean + continue_mean + recon_mean,
             "grad_norm": clipped_norm,
-            "z_loss": float(z_loss.detach().item()),
-            "reward_loss": float(reward_loss.detach().item()),
-            "continue_loss": float(continue_loss.detach().item()),
-            "recon_loss": float(recon_loss.detach().item()),
+            "z_loss": z_mean,
+            "reward_loss": reward_mean,
+            "continue_loss": continue_mean,
+            "recon_loss": recon_mean,
+            "n_micro": n_micro,
         }
 
     @staticmethod
