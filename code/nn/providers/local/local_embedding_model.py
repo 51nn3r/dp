@@ -68,6 +68,9 @@ class LocalEmbeddingModel(EmbeddingModel):
         if self.normalize:
             pooled = F.normalize(pooled, dim=-1)
 
+        # layer-norm per token: aligns LLM embedding scale (~100) with downstream LN'd
+        # latent activations (~1), so reconstructor MSE stays bounded
+        pooled = F.layer_norm(pooled, (pooled.shape[-1],))
         # cast to float32 — downstream latent-space layers are float32 even when LLM is float16
         return pooled.detach().to(torch.float32)
 
