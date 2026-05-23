@@ -17,6 +17,7 @@ class LocalQAModel(QAModel):
         default_max_new_tokens: int = 64,
         default_temperature: float = 1.0,
         system_prompt: str | None = None,
+        max_batch: int | None = None,
     ):
         if default_max_new_tokens < 1:
             raise ValueError(
@@ -27,10 +28,15 @@ class LocalQAModel(QAModel):
                 f"default_temperature must be >= 0, got {default_temperature}"
             )
 
+        if max_batch is not None and max_batch < 1:
+            raise ValueError(f"max_batch must be >= 1, got {max_batch}")
+
         self.bundle = bundle
         self.default_max_new_tokens = default_max_new_tokens
         self.default_temperature = default_temperature
         self.system_prompt = system_prompt
+        # hard cap on how many prompts ever reach model.generate / model.forward at once
+        self.max_batch = max_batch
 
     def _wrap_chat(self, prompt: str) -> str:
         # wrap user prompt in the instruct chat template if the tokenizer ships one
@@ -58,15 +64,20 @@ class LocalQAModel(QAModel):
         return result.text
 
     def batch_answer(self, prompts: list[str]) -> list[str]:
-        """Batched generation with left-padding and attention masks.
-
-        Used by BatchedActionScenarioExecutor to run planner/result/selector
-        for many scenarios in a single model.generate call.
-        """
-
         if not prompts:
             return []
 
+        # split into micro-batches so model.generate never sees more than max_batch at once
+        if self.max_batch is not None and len(prompts) > self.max_batch:
+            out: list[str] = []
+            for start in range(0, len(prompts), self.max_batch):
+                out.extend(self._batch_answer_chunk(prompts[start:start + self.max_batch]))
+
+            return out
+
+        return self._batch_answer_chunk(prompts)
+
+    def _batch_answer_chunk(self, prompts: list[str]) -> list[str]:
         tokenizer = self.bundle.tokenizer
         model = self.bundle.model
         device = self.bundle.device
@@ -105,7 +116,6 @@ class LocalQAModel(QAModel):
                 pad_token_id=tokenizer.pad_token_id,
             )
 
-        # outputs.sequences: [B, prompt_len + new_len]; slice off the prompt prefix per row
         generated = outputs.sequences[:, prompt_len:]
         return tokenizer.batch_decode(generated, skip_special_tokens=True)
 
