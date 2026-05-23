@@ -16,6 +16,7 @@ class LocalQAModel(QAModel):
         bundle: LocalModelBundle,
         default_max_new_tokens: int = 64,
         default_temperature: float = 1.0,
+        system_prompt: str | None = None,
     ):
         if default_max_new_tokens < 1:
             raise ValueError(
@@ -29,6 +30,22 @@ class LocalQAModel(QAModel):
         self.bundle = bundle
         self.default_max_new_tokens = default_max_new_tokens
         self.default_temperature = default_temperature
+        self.system_prompt = system_prompt
+
+    def _wrap_chat(self, prompt: str) -> str:
+        # wrap user prompt in the instruct chat template if the tokenizer ships one
+        tokenizer = self.bundle.tokenizer
+        if getattr(tokenizer, "chat_template", None) is None:
+            return prompt
+
+        messages = []
+        if self.system_prompt:
+            messages.append({"role": "system", "content": self.system_prompt})
+
+        messages.append({"role": "user", "content": prompt})
+        return tokenizer.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True,
+        )
 
     def answer(self, question: str, context: str | None = None) -> str:
         prompt = question if context is None else f"{context}\n\n{question}"
@@ -57,12 +74,13 @@ class LocalQAModel(QAModel):
         if tokenizer.pad_token_id is None and tokenizer.eos_token_id is not None:
             tokenizer.pad_token = tokenizer.eos_token
 
+        wrapped = [self._wrap_chat(p) for p in prompts]
         # causal LM needs left padding so the last real token sits on the right edge
         original_side = tokenizer.padding_side
         tokenizer.padding_side = "left"
         try:
             enc = tokenizer(
-                list(prompts),
+                wrapped,
                 padding=True,
                 truncation=False,
                 return_tensors="pt",
@@ -104,7 +122,8 @@ class LocalQAModel(QAModel):
         if tokenizer.pad_token_id is None and tokenizer.eos_token_id is not None:
             tokenizer.pad_token = tokenizer.eos_token
 
-        inputs = tokenizer(request.prompt, return_tensors="pt").to(device)
+        wrapped_prompt = self._wrap_chat(request.prompt)
+        inputs = tokenizer(wrapped_prompt, return_tensors="pt").to(device)
         prompt_len = inputs["input_ids"].shape[1]
 
         need_scores = request.return_logits or request.return_topk
@@ -171,7 +190,9 @@ class LocalQAModel(QAModel):
         if tokenizer.pad_token_id is None and tokenizer.eos_token_id is not None:
             tokenizer.pad_token = tokenizer.eos_token
 
-        prompt_ids = tokenizer(prompt, add_special_tokens=False)["input_ids"]
+        # chat-wrap the prompt so prompt+target sits inside the assistant turn
+        wrapped_prompt = self._wrap_chat(prompt)
+        prompt_ids = tokenizer(wrapped_prompt, add_special_tokens=False)["input_ids"]
         target_ids = tokenizer(target_text, add_special_tokens=False)["input_ids"]
 
         if not prompt_ids:
