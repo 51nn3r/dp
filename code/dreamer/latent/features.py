@@ -9,7 +9,39 @@ from dreamer.latent.item_types import CELL, PLAN, QUERY, RESULT
 from dreamer.traces import EpisodeTrace
 
 
-# TODO: feature normalization (log-scale, standardize); raw values are good enough for the first pipeline.
+# LLM-cell text can hold cascade-multiplied numbers above fp32 max (3.4e38);
+# clip in fp64 before fp32 cast and log-scale aggregates so encoder input stays finite
+_NUMERIC_CAP = 1.0e30
+
+
+def _parse_safe(s: str) -> float | None:
+    try:
+        v = float(s)
+    except (ValueError, OverflowError):
+        return None
+
+    if math.isnan(v):
+        return None
+
+    if v > _NUMERIC_CAP:
+        return _NUMERIC_CAP
+
+    if v < -_NUMERIC_CAP:
+        return -_NUMERIC_CAP
+
+    return v
+
+
+def _signed_log(x: float) -> float:
+    if x == 0.0 or math.isnan(x):
+        return 0.0
+
+    if math.isinf(x):
+        return math.copysign(math.log1p(_NUMERIC_CAP), x)
+
+    return math.copysign(math.log1p(abs(x)), x)
+
+
 class ArithmeticFeatureExtractor:
     # A leading minus is only part of a number when not preceded by a word char or ')';
     # otherwise it is a binary operator and the number is unsigned.
@@ -43,19 +75,32 @@ class ArithmeticFeatureExtractor:
         ], dtype=torch.float32)
 
     def _features_from_text(self, text: str) -> torch.Tensor:
-        numbers = [float(n) for n in self._NUMBER_RE.findall(text)]
+        numbers: list[float] = []
+        for raw in self._NUMBER_RE.findall(text):
+            v = _parse_safe(raw)
+            if v is not None:
+                numbers.append(v)
+
         compact = self._WHITESPACE_RE.sub("", text)
         operators = self._BINARY_OPERATOR_RE.findall(compact)
+        if numbers:
+            raw_sum = math.fsum(numbers)
+            sum_capped = max(-_NUMERIC_CAP, min(_NUMERIC_CAP, raw_sum))
+            log_sum = _signed_log(sum_capped)
+            log_max = _signed_log(max(numbers))
+            log_min = _signed_log(min(numbers))
+        else:
+            log_sum = log_max = log_min = 0.0
 
         return torch.as_tensor([
             float(len(numbers)),
             float(len(operators)),
             float(text.count("(")),
             float(text.count(")")),
-            float(len(text)),
-            sum(numbers) if numbers else 0.0,
-            max(numbers) if numbers else 0.0,
-            min(numbers) if numbers else 0.0,
+            float(min(len(text), 10000)),
+            log_sum,
+            log_max,
+            log_min,
         ], dtype=torch.float32)
 
 
