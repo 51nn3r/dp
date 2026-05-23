@@ -68,7 +68,8 @@ class LocalEmbeddingModel(EmbeddingModel):
         if self.normalize:
             pooled = F.normalize(pooled, dim=-1)
 
-        return pooled.detach()
+        # cast to float32 — downstream latent-space layers are float32 even when LLM is float16
+        return pooled.detach().to(torch.float32)
 
     @staticmethod
     def _mean_pool(hidden: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:

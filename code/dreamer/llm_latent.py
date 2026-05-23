@@ -52,6 +52,8 @@ class SoftTokenLatentProjector(nn.Module):
                 f"got {soft_embeddings.shape[-1]}"
             )
 
+        # cast LLM-side dtype (e.g. float16) to projector dtype (typically float32)
+        soft_embeddings = soft_embeddings.to(self.input_proj.weight.dtype)
         projected = self.input_proj(soft_embeddings)
         device = projected.device
         n_tokens = projected.shape[0]
