@@ -18,6 +18,24 @@ from dreamer.traces import EpisodeTrace
 from dreamer.world_model import WorldModel
 
 
+def _assert_finite_params(phase: str, named_params) -> None:
+    # raise on first non-finite param so we catch the exact moment NaN/Inf appears
+    for name, p in named_params:
+        if not torch.isfinite(p).all():
+            n_nan = int(torch.isnan(p).sum().item())
+            n_inf = int(torch.isinf(p).sum().item())
+            raise RuntimeError(
+                f"non-finite params after {phase}.optimizer.step(): "
+                f"{name} has {n_nan} NaN, {n_inf} Inf out of {p.numel()} elements"
+            )
+
+
+def _assert_finite_loss(phase: str, total, components: dict) -> None:
+    if not torch.isfinite(total).all():
+        parts = {k: float(v.detach().item()) for k, v in components.items()}
+        raise RuntimeError(f"non-finite loss in {phase}: total={float(total)}; parts={parts}")
+
+
 def _detach_state(state: LatentState) -> LatentState:
     return LatentState(
         z=state.z.detach(),
@@ -105,6 +123,11 @@ class WorldModelTrainer:
                     continue_loss=continue_loss,
                     reconstruction_loss=recon_loss,
                 ) / n_micro
+                _assert_finite_loss(
+                    f"WM micro-step trace={trace.query!r} step_idx={step_idx}",
+                    step_total,
+                    {"z": z_loss, "reward": reward_loss, "continue": continue_loss, "recon": recon_loss},
+                )
                 step_total.backward()
 
                 z_sum += float(z_loss.detach().item())
@@ -119,12 +142,23 @@ class WorldModelTrainer:
             final_total = self.losses.compute_total_loss(
                 reconstruction_loss=recon_final_loss,
             ) / n_micro
+            _assert_finite_loss(
+                f"WM final-state recon trace={trace.query!r}",
+                final_total,
+                {"recon_final": recon_final_loss},
+            )
             final_total.backward()
             recon_sum += float(recon_final_loss.detach().item())
 
         trainable = [p for group in self.optimizer.param_groups for p in group['params']]
         clipped_norm = float(torch.nn.utils.clip_grad_norm_(trainable, self.grad_clip_norm))
         self.optimizer.step()
+        _assert_finite_params(
+            "WM",
+            list(self.world_model.named_parameters()) + [
+                (f"latent_space.{n}", p) for n, p in self.latent_space.named_parameters()
+            ],
+        )
 
         z_mean = z_sum / n_micro
         reward_mean = reward_sum / n_micro
@@ -259,8 +293,10 @@ class ImaginationActorCriticTrainer:
         # critic step
         self.critic_optimizer.zero_grad()
         critic_total = self.losses.compute_total_loss(omi_loss=omi_loss)
+        _assert_finite_loss("AC critic", critic_total, {"omi": omi_loss})
         critic_total.backward(retain_graph=True)
         self.critic_optimizer.step()
+        _assert_finite_params("AC critic", list(omi.named_parameters()))
 
         # actor step
         self.actor_optimizer.zero_grad()
@@ -268,8 +304,10 @@ class ImaginationActorCriticTrainer:
             actor_loss=actor_loss,
             entropy_loss=entropy,
         )
+        _assert_finite_loss("AC actor", actor_total, {"actor": actor_loss, "entropy": entropy})
         actor_total.backward()
         self.actor_optimizer.step()
+        _assert_finite_params("AC actor", list(actor.named_parameters()))
 
         return {
             "omi_loss": float(omi_loss.detach().item()),

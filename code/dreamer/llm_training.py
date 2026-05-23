@@ -100,6 +100,13 @@ class LLMTraceGradientTrainer:
 
                 ce = plan_out.ce_loss + result_out.ce_loss
                 loss = (self.ce_weight * ce - self.omi_weight * omi_score) / n_micro
+                if not torch.isfinite(loss).all():
+                    raise RuntimeError(
+                        f"non-finite LLM loss at trace={trace.query!r} step={trace_step.prev_state.step_idx}: "
+                        f"plan_ce={float(plan_out.ce_loss)} result_ce={float(result_out.ce_loss)} "
+                        f"omi_score={float(omi_score)}"
+                    )
+
                 loss.backward()
 
                 ce_sum += float(ce.detach().item())
@@ -107,7 +114,22 @@ class LLMTraceGradientTrainer:
 
         trainable = [p for group in self.optimizer.param_groups for p in group['params']]
         clipped_norm = float(torch.nn.utils.clip_grad_norm_(trainable, self.grad_clip_norm))
+        # also detect inf/NaN in grads BEFORE step — clip with non-finite norm silently corrupts weights
+        for i, p in enumerate(trainable):
+            if p.grad is not None and not torch.isfinite(p.grad).all():
+                n_nan = int(torch.isnan(p.grad).sum().item())
+                n_inf = int(torch.isinf(p.grad).sum().item())
+                raise RuntimeError(
+                    f"non-finite LLM gradient on param idx={i} (shape={tuple(p.shape)}): "
+                    f"{n_nan} NaN, {n_inf} Inf out of {p.grad.numel()} elements; clipped_norm={clipped_norm}"
+                )
+
         self.optimizer.step()
+        for i, p in enumerate(trainable):
+            if not torch.isfinite(p).all():
+                raise RuntimeError(
+                    f"non-finite LLM params after optimizer.step() at idx={i}, shape={tuple(p.shape)}"
+                )
 
         ce_mean = ce_sum / n_micro
         omi_mean = omi_sum / n_micro
