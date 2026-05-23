@@ -137,7 +137,8 @@ class AttentionSequenceReconstructor(nn.Module):
             dropout=dropout,
         )
         self.lm_proj = nn.Linear(depth, lm_hidden_size)
-        # lm_head is tied to the LLM's output embedding; passed in frozen
+        # LN matches Qwen's pre-lm_head distribution and avoids fp16 overflow in tied lm_head
+        self.lm_pre_ln = nn.LayerNorm(lm_hidden_size)
         self.lm_head = lm_head
 
     def forward(self, sequence: torch.Tensor, mask: torch.Tensor) -> StateReconstruction:
@@ -162,8 +163,7 @@ class AttentionSequenceReconstructor(nn.Module):
         # ignore_index=-100 trims gradient to the real BPE prefix per item
         full_mask = torch.ones(b * n_g, m, dtype=torch.bool, device=sequence.device)
         bert_out = self.text_bert(bert_in, full_mask)  # [B*n_groups, M, D]
-        proj = self.lm_proj(bert_out)                  # [B*n_groups, M, H]
-        # cast proj to lm_head dtype (LLM is often fp16, reconstructor is fp32)
+        proj = self.lm_pre_ln(self.lm_proj(bert_out))  # [B*n_groups, M, H]
         lm_dtype = next(self.lm_head.parameters()).dtype
         logits = self.lm_head(proj.to(lm_dtype))       # [B*n_groups, M, V]
         text_token_logits = logits.reshape(b, n_g, m, logits.shape[-1])

@@ -247,6 +247,8 @@ class TextWindowedItemEncoder(WindowedItemEncoder):
         self.strategy = strategy
         self.embedding_model = embedding_model
         self.projection = nn.Linear(embedding_dim, depth)
+        # LN after projection — bound input scale before attention (raw LLM emb is ~100/ch)
+        self.projection_ln = nn.LayerNorm(depth)
         self.per_window = _PerWindowEmbeddings(
             depth=depth,
             max_window_steps=max_window_steps,
@@ -265,7 +267,7 @@ class TextWindowedItemEncoder(WindowedItemEncoder):
         device = self.projection.weight.device
         dtype = self.projection.weight.dtype
         text_embs = embed_texts(self.embedding_model, [w.text for w in windows], device, dtype)
-        projected = self.projection(text_embs)
+        projected = self.projection_ln(self.projection(text_embs))
         tokens = self.per_window(projected, item_type, cell_idx)
         mask = torch.ones(len(windows), dtype=torch.bool, device=device)
 
@@ -287,6 +289,7 @@ class ArithmeticWindowedItemEncoder(WindowedItemEncoder):
         self.strategy = strategy
         self.feature_extractor = feature_extractor
         self.projection = nn.Linear(feature_dim, depth)
+        self.projection_ln = nn.LayerNorm(depth)
         self.per_window = _PerWindowEmbeddings(
             depth=depth,
             max_window_steps=max_window_steps,
@@ -307,7 +310,7 @@ class ArithmeticWindowedItemEncoder(WindowedItemEncoder):
         features = torch.stack([
             self.feature_extractor.extract_text_features(w.text) for w in windows
         ]).to(device=device, dtype=dtype)
-        projected = self.projection(features)
+        projected = self.projection_ln(self.projection(features))
         tokens = self.per_window(projected, item_type, cell_idx)
         mask = torch.ones(len(windows), dtype=torch.bool, device=device)
 
@@ -332,6 +335,7 @@ class HybridWindowedItemEncoder(WindowedItemEncoder):
         self.embedding_model = embedding_model
         self.feature_extractor = feature_extractor
         self.projection = nn.Linear(embedding_dim + feature_dim, depth)
+        self.projection_ln = nn.LayerNorm(depth)
         self.per_window = _PerWindowEmbeddings(
             depth=depth,
             max_window_steps=max_window_steps,
@@ -354,7 +358,7 @@ class HybridWindowedItemEncoder(WindowedItemEncoder):
         features = torch.stack([
             self.feature_extractor.extract_text_features(t) for t in texts
         ]).to(device=device, dtype=dtype)
-        projected = self.projection(torch.cat([text_embs, features], dim=-1))
+        projected = self.projection_ln(self.projection(torch.cat([text_embs, features], dim=-1)))
         tokens = self.per_window(projected, item_type, cell_idx)
         mask = torch.ones(len(windows), dtype=torch.bool, device=device)
 
