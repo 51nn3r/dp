@@ -312,29 +312,33 @@ class DreamerTrainer:
         self.batch_size = batch_size
 
     def train_step(self, query: str) -> dict:
-        # 1. real rollout — produces a trace and pushes it into the buffer
+        # legacy single-query API: 1 rollout + 1 training pass
         trace = self.rollout_runner.run(query)
-        self.replay_buffer.add(trace)
-        metrics: dict = {"rollout_score": trace.final_score}
+        return self.train_on_batch([trace])
+
+    def train_on_batch(self, new_traces: list) -> dict:
+        # rollout split from training: caller can push N parallel rollouts per tick
+        for t in new_traces:
+            self.replay_buffer.add(t)
+
+        # report the last rollout score in metrics so the loop still sees it
+        last_score = new_traces[-1].final_score if new_traces else None
+        metrics: dict = {"rollout_score": last_score, "n_new_traces": len(new_traces)}
         if len(self.replay_buffer) < self.batch_size:
             metrics["skipped"] = True
             return metrics
 
-        # 2. sample traces; compute Shapley phi if builder provided (otherwise vanilla sparse)
+        # sample traces; compute Shapley phi if builder provided (otherwise vanilla sparse)
         traces = self.replay_buffer.sample(self.batch_size)
         if self.shapley_target_builder is None:
             annotated = traces
         else:
             annotated = [t.with_phi(self.shapley_target_builder.build(t)) for t in traces]
 
-        # 3. re-encode (fresh latent_space weights → must encode every step)
+        # re-encode (fresh latent_space weights → must encode every step)
         batch = self.trace_replayer.encode(annotated)
-
-        # 4. WM training on (trace, latent_trace, phi)
         metrics["world_model"] = self.world_model_trainer.train_step(batch)
-        # 5. imagination AC (latent only — no env, no LLM)
         metrics["actor_critic"] = self.actor_critic_trainer.train_step(batch)
-        # 6. LLM/XGBLoRA training (optional — needs real LLM)
         if self.llm_trace_trainer is not None:
             metrics["llm"] = self.llm_trace_trainer.train_step(
                 traces=batch.traces, latent_traces=batch.latent_traces,
