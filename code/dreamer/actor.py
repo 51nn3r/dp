@@ -26,6 +26,14 @@ class CellSelector:
     def choose_cell(self, state: State, plan_text: str | None = None) -> ActorDecision:
         raise NotImplementedError
 
+    def batch_choose_cell(
+        self,
+        states: list[State],
+        plan_texts: list[str | None],
+    ) -> list[ActorDecision]:
+        # default = sequential loop; subclasses override for true batched LLM calls
+        return [self.choose_cell(s, p) for s, p in zip(states, plan_texts)]
+
 
 class HeuristicCellSelector(CellSelector):
     def __init__(self, mode: str = "first_empty"):
@@ -70,6 +78,27 @@ class LLMCellActor(CellSelector):
 
         prompt = self.prompt_builder.build(state, plan_text)
         answer = self.qa_model.answer(prompt)
+        return self._decision_from_answer(answer, state)
+
+    def batch_choose_cell(
+        self,
+        states: list[State],
+        plan_texts: list[str | None],
+    ) -> list[ActorDecision]:
+        if not states:
+            return []
+
+        prompts: list[str] = []
+        for s, p in zip(states, plan_texts):
+            if p is None:
+                raise ValueError("LLMCellActor requires plan_text for every state")
+
+            prompts.append(self.prompt_builder.build(s, p))
+
+        answers = self.qa_model.batch_answer(prompts)
+        return [self._decision_from_answer(a, s) for a, s in zip(answers, states)]
+
+    def _decision_from_answer(self, answer: str, state: State) -> ActorDecision:
         cell_idx, raw_idx = self._parse_cell_idx(answer, state)
         meta = {"raw_answer": answer}
         if raw_idx != cell_idx:

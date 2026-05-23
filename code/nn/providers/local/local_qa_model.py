@@ -40,6 +40,57 @@ class LocalQAModel(QAModel):
 
         return result.text
 
+    def batch_answer(self, prompts: list[str]) -> list[str]:
+        """Batched generation with left-padding and attention masks.
+
+        Used by BatchedActionScenarioExecutor to run planner/result/selector
+        for many scenarios in a single model.generate call.
+        """
+
+        if not prompts:
+            return []
+
+        tokenizer = self.bundle.tokenizer
+        model = self.bundle.model
+        device = self.bundle.device
+
+        if tokenizer.pad_token_id is None and tokenizer.eos_token_id is not None:
+            tokenizer.pad_token = tokenizer.eos_token
+
+        # causal LM needs left padding so the last real token sits on the right edge
+        original_side = tokenizer.padding_side
+        tokenizer.padding_side = "left"
+        try:
+            enc = tokenizer(
+                list(prompts),
+                padding=True,
+                truncation=False,
+                return_tensors="pt",
+            )
+        finally:
+            tokenizer.padding_side = original_side
+
+        input_ids = enc["input_ids"].to(device)
+        attention_mask = enc["attention_mask"].to(device)
+        prompt_len = input_ids.shape[1]
+        do_sample = self.default_temperature > 0
+        temperature = self.default_temperature if do_sample else 1.0
+
+        with torch.no_grad():
+            outputs = model.generate(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                max_new_tokens=self.default_max_new_tokens,
+                do_sample=do_sample,
+                temperature=temperature,
+                return_dict_in_generate=True,
+                pad_token_id=tokenizer.pad_token_id,
+            )
+
+        # outputs.sequences: [B, prompt_len + new_len]; slice off the prompt prefix per row
+        generated = outputs.sequences[:, prompt_len:]
+        return tokenizer.batch_decode(generated, skip_special_tokens=True)
+
     def generate(self, request: GenerationRequest) -> GenerationResult:
         if request.max_new_tokens < 1:
             raise ValueError(f"max_new_tokens must be >= 1, got {request.max_new_tokens}")
