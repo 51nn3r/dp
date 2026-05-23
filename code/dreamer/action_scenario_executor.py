@@ -1,4 +1,5 @@
 from dreamer.actor import CellSelector
+from dreamer.cli_logger import CLILogger
 from dreamer.env import Env, State
 from dreamer.prompts import PlannerPromptBuilder, ResultPromptBuilder
 from dreamer.scoring import Scorer
@@ -22,6 +23,7 @@ class SequentialActionScenarioExecutor:
         planner_prompt_builder: PlannerPromptBuilder,
         result_prompt_builder: ResultPromptBuilder,
         scorer: Scorer,
+        logger: CLILogger | None = None,
     ):
         self.env = env
         self.planner_qa_model = planner_qa_model
@@ -30,6 +32,7 @@ class SequentialActionScenarioExecutor:
         self.planner_prompt_builder = planner_prompt_builder
         self.result_prompt_builder = result_prompt_builder
         self.scorer = scorer
+        self.logger = logger or CLILogger(enabled=False)
 
     def execute(
         self,
@@ -44,33 +47,50 @@ class SequentialActionScenarioExecutor:
         initial_state = self.env.reset(query)
         cache: dict[_PrefixKey, _PrefixEntry] = {(): (initial_state, [])}
         scores: dict[str, float] = {}
+        n_total = len(scenarios)
 
-        for scenario in scenarios:
-            # reuse the longest matching prefix to avoid duplicate LLM calls
-            state, partial = self._restore_longest_prefix(cache, scenario)
-            self.env.restore(state)
-            executed_so_far = self._executed_prefix_length(partial, scenario)
-            for step_idx in range(executed_so_far, len(scenario.steps)):
-                step_scn = scenario.steps[step_idx]
-                prefix_key = self._prefix_key(scenario, step_idx + 1)
-                # skipped step — state untouched, just record the prefix
-                if step_scn.mask.is_all_disabled:
+        with self.logger.task(f'shapley scenarios (query={query!r}, n={n_total})') as task:
+            llm_at_start = self._llm_call_count()
+            for sc_idx, scenario in enumerate(scenarios):
+                # reuse the longest matching prefix to avoid duplicate LLM calls
+                state, partial = self._restore_longest_prefix(cache, scenario)
+                self.env.restore(state)
+                executed_so_far = self._executed_prefix_length(partial, scenario)
+                for step_idx in range(executed_so_far, len(scenario.steps)):
+                    step_scn = scenario.steps[step_idx]
+                    prefix_key = self._prefix_key(scenario, step_idx + 1)
+                    # skipped step — state untouched, just record the prefix
+                    if step_scn.mask.is_all_disabled:
+                        cache[prefix_key] = (state, list(partial))
+                        continue
+
+                    # env already terminated — further steps cannot run
+                    if state.done:
+                        cache[prefix_key] = (state, list(partial))
+                        continue
+
+                    step_trace, next_state = self._execute_step(state)
+                    partial.append(step_trace)
+                    state = next_state
                     cache[prefix_key] = (state, list(partial))
-                    continue
 
-                # env already terminated — further steps cannot run
-                if state.done:
-                    cache[prefix_key] = (state, list(partial))
-                    continue
-
-                step_trace, next_state = self._execute_step(state)
-                partial.append(step_trace)
-                state = next_state
-                cache[prefix_key] = (state, list(partial))
-
-            scores[scenario.scenario_id] = self._score(query, state, partial)
+                scores[scenario.scenario_id] = self._score(query, state, partial)
+                mask_str = ''.join(
+                    '1' if s.mask.is_all_enabled else '0' for s in scenario.steps
+                )
+                llm_calls = self._llm_call_count() - llm_at_start
+                task.progress(
+                    sc_idx + 1, n_total,
+                    msg=f'mask={mask_str} V={scores[scenario.scenario_id]:+.3f} llm_calls={llm_calls}',
+                )
 
         return scores
+
+    def _llm_call_count(self) -> int:
+        # best-effort counter if the QAModel exposes one; otherwise 0
+        planner = getattr(self.planner_qa_model, 'call_count', None)
+        result = getattr(self.result_qa_model, 'call_count', None)
+        return int(planner or 0) + int(result or 0)
 
     def _execute_step(self, state: State) -> tuple[StepTrace, State]:
         # plan → cell → result, exactly the order from a real rollout
