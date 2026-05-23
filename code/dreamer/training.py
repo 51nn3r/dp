@@ -43,11 +43,13 @@ class WorldModelTrainer:
         latent_space: LatentSpace,
         losses: DreamerLosses,
         optimizer: torch.optim.Optimizer,
+        grad_clip_norm: float = 1.0,
     ):
         self.world_model = world_model
         self.latent_space = latent_space
         self.losses = losses
         self.optimizer = optimizer
+        self.grad_clip_norm = grad_clip_norm
 
     def train_step(self, batch: ReplayBatch) -> dict:
         if not batch.latent_traces:
@@ -112,10 +114,14 @@ class WorldModelTrainer:
 
         self.optimizer.zero_grad()
         total.backward()
+        # clip — recon over raw LLM embeddings can spike loss into the millions
+        trainable = [p for group in self.optimizer.param_groups for p in group['params']]
+        clipped_norm = float(torch.nn.utils.clip_grad_norm_(trainable, self.grad_clip_norm))
         self.optimizer.step()
 
         return {
             "total_loss": float(total.detach().item()),
+            "grad_norm": clipped_norm,
             "z_loss": float(z_loss.detach().item()),
             "reward_loss": float(reward_loss.detach().item()),
             "continue_loss": float(continue_loss.detach().item()),
