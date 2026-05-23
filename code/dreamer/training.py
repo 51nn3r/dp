@@ -96,7 +96,9 @@ class WorldModelTrainer:
                     continue_logit_pred, continue_target,
                 )
                 recon = self.latent_space.reconstruct_state(latent_step.prev_state)
-                recon_loss = self.latent_space.reconstruction_loss(recon, trace_step.prev_state)
+                recon_loss = self.latent_space.reconstruction_loss(
+                    recon, trace_step.prev_state, plan_text=trace_step.plan_text,
+                )
                 step_total = self.losses.compute_total_loss(
                     world_model_loss=z_loss,
                     reward_loss=reward_loss,
@@ -109,10 +111,10 @@ class WorldModelTrainer:
                 reward_sum += float(reward_loss.detach().item())
                 continue_sum += float(continue_loss.detach().item())
                 recon_sum += float(recon_loss.detach().item())
-            # anchor final state with its own recon micro-backward
+            # anchor final state with its own recon micro-backward; no planner ever ran here
             recon_final = self.latent_space.reconstruct_state(latent_trace.final_state)
             recon_final_loss = self.latent_space.reconstruction_loss(
-                recon_final, trace.final_state,
+                recon_final, trace.final_state, plan_text=None,
             )
             final_total = self.losses.compute_total_loss(
                 reconstruction_loss=recon_final_loss,

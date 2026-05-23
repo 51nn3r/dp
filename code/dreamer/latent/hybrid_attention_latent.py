@@ -149,14 +149,19 @@ class HybridAttentionLatentSpace(LatentSpace):
 
         self.tokenizer = tokenizer
         self.max_out_time_steps = max_out_time_steps
-        # group layout matches SequenceItemBuilder.state_to_items order: query + n_cells cells
+        # group layout: query + n_cells cells + plan (always present in z_t; empty plan
+        # uses empty text → -100 targets, BERT-MLM contributes no loss for that group)
         group_layout: list[tuple[int, int]] = [(0, query_spec.output_steps)]
         offset = query_spec.output_steps
         for _ in range(n_cells):
             group_layout.append((offset, cell_spec.output_steps))
             offset += cell_spec.output_steps
 
+        group_layout.append((offset, plan_spec.output_steps))
+        offset += plan_spec.output_steps
         self.group_layout = tuple(group_layout)
+        # state items total slot count (used to enforce local_context_size >= ...)
+        self._state_active_slots = offset
         self.reconstructor = AttentionSequenceReconstructor(
             depth=depth,
             num_item_types=NUM_ITEM_TYPES,
@@ -193,10 +198,10 @@ class HybridAttentionLatentSpace(LatentSpace):
 
         return self.cell_indicator_proj(one_hot).unsqueeze(0)
 
-    def encode_state(self, state: State) -> LatentState:
+    def encode_state(self, state: State, plan_text: str | None = None) -> LatentState:
         device = self._device()
 
-        item_tokens, item_mask = self._encode_state_items(state)
+        item_tokens, item_mask = self._encode_state_items(state, plan_text)
         z_input, z_mask = self._pad_z(item_tokens, item_mask)
         z_input = z_input + self._global_position(z_input.shape[0], device)
         encoded, global_state = self.encoder(z_input.unsqueeze(0), z_mask.unsqueeze(0))
@@ -216,9 +221,13 @@ class HybridAttentionLatentSpace(LatentSpace):
             cells=cells,
         )
 
-    def encode_step(self, step: StepTrace) -> LatentStep:
-        prev_latent = self.encode_state(step.prev_state)
-        next_latent = self.encode_state(step.next_state)
+    def encode_step(
+        self,
+        step: StepTrace,
+        next_plan_text: str | None = None,
+    ) -> LatentStep:
+        prev_latent = self.encode_state(step.prev_state, plan_text=step.plan_text)
+        next_latent = self.encode_state(step.next_state, plan_text=next_plan_text)
 
         plan_tokens, _ = self.window_item_encoder.encode(
             text=step.plan_text,
@@ -245,9 +254,15 @@ class HybridAttentionLatentSpace(LatentSpace):
         )
 
     def encode_trace(self, trace: EpisodeTrace) -> LatentTrace:
+        n = len(trace.steps)
+        latent_steps = []
+        for t, step in enumerate(trace.steps):
+            next_plan = trace.steps[t + 1].plan_text if t + 1 < n else None
+            latent_steps.append(self.encode_step(step, next_plan_text=next_plan))
+
         return LatentTrace(
-            steps=[self.encode_step(s) for s in trace.steps],
-            final_state=self.encode_state(trace.final_state),
+            steps=latent_steps,
+            final_state=self.encode_state(trace.final_state, plan_text=None),
         )
 
     def reconstruct_state(self, latent: LatentState) -> StateReconstruction:
@@ -268,16 +283,17 @@ class HybridAttentionLatentSpace(LatentSpace):
         self,
         reconstruction: StateReconstruction,
         target: State,
+        plan_text: str | None = None,
     ) -> torch.Tensor:
         device = self._device()
-        item_types, _ = self._flatten_state_windows(target)
+        item_types, _ = self._flatten_state_windows(target, plan_text)
 
         target_item_type_ids = torch.as_tensor(
             [ITEM_TYPE_TO_ID[it] for it in item_types],
             dtype=torch.long,
             device=device,
         )
-        target_token_ids = self._tokenize_groups(target, device)
+        target_token_ids = self._tokenize_groups(target, plan_text, device)
         target_mask = torch.as_tensor(
             [it != PAD for it in item_types],
             dtype=torch.bool,
@@ -291,10 +307,24 @@ class HybridAttentionLatentSpace(LatentSpace):
             target_mask=target_mask,
         )
 
-    def _tokenize_groups(self, state: State, device: torch.device) -> torch.Tensor:
-        # one row per group (query + n_cells), padded to max_out_time_steps with -100
+    def _state_items_with_plan(
+        self,
+        state: State,
+        plan_text: str | None,
+    ) -> list[SequenceItem]:
+        items = list(self.sequence_item_builder.state_to_items(state))
+        items.append(SequenceItem(item_type=PLAN, text=plan_text or ""))
+        return items
+
+    def _tokenize_groups(
+        self,
+        state: State,
+        plan_text: str | None,
+        device: torch.device,
+    ) -> torch.Tensor:
+        # one row per group (query + n_cells + plan), padded to max_out_time_steps with -100
         m = self.max_out_time_steps
-        items = self.sequence_item_builder.state_to_items(state)
+        items = self._state_items_with_plan(state, plan_text)
         rows = torch.full((len(self.group_layout), m), -100, dtype=torch.long, device=device)
         for g, item in enumerate(items[:len(self.group_layout)]):
             if not item.text:
@@ -309,8 +339,12 @@ class HybridAttentionLatentSpace(LatentSpace):
 
         return rows
 
-    def _encode_state_items(self, state: State) -> tuple[torch.Tensor, torch.Tensor]:
-        items = self.sequence_item_builder.state_to_items(state)
+    def _encode_state_items(
+        self,
+        state: State,
+        plan_text: str | None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        items = self._state_items_with_plan(state, plan_text)
         token_blocks: list[torch.Tensor] = []
         mask_blocks: list[torch.Tensor] = []
         for item in items:
@@ -326,8 +360,12 @@ class HybridAttentionLatentSpace(LatentSpace):
 
         return torch.cat(token_blocks, dim=0), torch.cat(mask_blocks, dim=0)
 
-    def _flatten_state_windows(self, state: State) -> tuple[list[str], list[str]]:
-        items = self.sequence_item_builder.state_to_items(state)
+    def _flatten_state_windows(
+        self,
+        state: State,
+        plan_text: str | None,
+    ) -> tuple[list[str], list[str]]:
+        items = self._state_items_with_plan(state, plan_text)
         item_types: list[str] = []
         texts: list[str] = []
         for item in items:
@@ -353,6 +391,9 @@ class HybridAttentionLatentSpace(LatentSpace):
 
         if item.item_type == CELL:
             return self.cell_spec, item.cell_idx
+
+        if item.item_type == PLAN:
+            return self.plan_spec, None
 
         raise ValueError(f"unexpected item_type from state_to_items: {item.item_type!r}")
 

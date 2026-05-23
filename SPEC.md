@@ -180,21 +180,26 @@ MVP: только `ExactShapleyComputor`, `T ≤ 4` → 16 coalitions. MC и Hie
 - `C` — число cells
 - `T_q, T_c, T_p, T_r` — output_steps для query / cell / plan / result
 - `T_h` — число memory-токенов (≈ T_q дефолт)
-- `T_z = T_q + C·T_c` — длина observation-латента
+- `T_z = T_q + C·T_c + T_p` — длина observation-латента (включает plan)
 
 Формы:
 ```
 z_t ∈ [T_z, D]                       observation-anchored латент
+  └── slots: [query (T_q) | cells (C·T_c) | plan (T_p)]
 h_t ∈ [T_h, D]                       deterministic memory tokens
 state_t = cat([h_t, z_t]) ∈ [T_h + T_z, D]
 
-plan_latent_t   ∈ [T_p, D]
+plan_latent_t   ∈ [T_p, D]            (отдельный action-аргумент к WM/Actor)
 cell_latent_t   ∈ [1, D]              one_hot(cell_idx) → Linear(C, D)
 result_latent_t ∈ [T_r, D]
 action_tokens_t = cat([plan_t, cell_t, result_t]) ∈ [T_p + 1 + T_r, D]
 ```
 
-State и action — раздельные тензоры. Никакого cat'а action внутрь state.
+**Plan в z_t.** Plan-латент кодируется в `z_t` (а не только подаётся как action-аргумент), потому что при выборе cell actor обязан учитывать только что озвученный планнером шаг. Plan-слоты идут после ячеек. `encode_state(state, plan_text)` принимает план опционально: для `s_t` это `step[t].plan_text` (план, сгенерированный AT `s_t`), для `final_state` план пустой (`""` → таргет `-100`, BERT-MLM не учится на этой группе).
+
+Plan дублируется (в `z_t` через encoding и как отдельный action-аргумент `plan_latent_t` для WM/Actor) — это компромисс: минимум API-изменений в WM и Actor. Альтернатива (выкинуть plan_latent из action) — отдельная задача.
+
+State и action остаются раздельными тензорами; никакого cat'а action внутрь state.
 
 **Windowing.** Текст переменной длины → фиксированное число латентных токенов через скользящие окна. Для каждого типа текста — свой `WindowConfig` с `output_steps`, `min_window_size`, `strategy`. Стратегии: uniform sliding (MVP), word boundary, sentence boundary, arithmetic-specific.
 
@@ -253,16 +258,29 @@ target: done flag
 loss:   BCE(ĉ_t, done_t)
 ```
 
-**Reconstructor (anchor, BERT-MLM-style):**
+**Reconstructor (anchor, BERT-MLM-style, per-group):**
 ```python
-z_t_padded ∈ [L_max, D]              ← pad z_t до фиксированного L_max
-attn_mask  ∈ [L_max]                  ← 1 на реальных токенах
-encoded    = BERTLikeTransformer(z_t_padded, attn_mask) ∈ [L_max, D]
-proj       = Linear(D, H)(encoded)                     ∈ [L_max, H]   # H = LLM hidden_size
-logits     = LLM.lm_head(proj)                         ∈ [L_max, V]   # V = vocab_size; tied weights, frozen
-target     = tokenizer(query + cells, per slot/window) ∈ [L_max] (long)
-L_recon    = F.cross_entropy(logits[mask], target[mask])               # bounded в [0, log V]
+z_t ∈ [L_max, D]                                   ← латент со слотами по группам query/cells/plan
+group_layout: [(0, T_q), (T_q, T_c), …, (offset, T_p)]
+                                                   ← 2 + C групп: query, cell_0..cell_{C-1}, plan
+
+# expand каждого слота в M позиций через M отдельных Linear(D, D)
+unfolded[i, m] = position_unfolders[m](z[i])       ∈ [L_max, M, D]
+# sum-pool слотов внутри каждой группы (важно: «по отдельности слот содержит важную, но не полную информацию»)
+group_feats[g, m, :] = Σ_{i ∈ group g} unfolded[i, m, :]   ∈ [n_groups, M, D]
+bert_out   = BERTLikeTransformer(group_feats)              ∈ [n_groups, M, D]
+proj       = Linear(D, H)(bert_out)                        ∈ [n_groups, M, H]
+logits     = LLM.lm_head(proj)                              ∈ [n_groups, M, V]
+target_ids[g, :] = tokenizer.encode(item_g.text)[:M]        ← полный текст group g (query, cell, plan)
+                                                              остальное паддится -100
+L_recon    = F.cross_entropy(logits.flatten(0,2), target.flatten(),
+                              ignore_index=-100)             # bounded в [0, log V]
 ```
+
+Внутри BERT'а маски нет — все M позиций равнозначны. Маскировка вступает только на стороне CE через `ignore_index=-100`: gradient автоматически течёт только по первым `n` реальным BPE-токенам каждой группы, и через них — только в первые `n` Linear'ов `position_unfolders`. Остальные позиции получают gradient на других группах, где они оказываются «реальными».
+
+`item_g.text` берётся из `SequenceItemBuilder.state_to_items(state)` + добавляется plan item с `text=plan_text or ""`. Пустой plan ⇒ target всех `-100` ⇒ группа plan не даёт loss'а, но слоты plan всё ещё участвуют в forward (просто учат WM ничего не предсказывать там).
+
 Реконструируется только z-часть. h не имеет якоря — учится свободно через градиенты от reward/transition/continue/actor/OMI.
 
 **Почему BERT-MLM а не MSE-в-embedding-space.** Anchor должен быть bounded by design. Continuous regression в raw embedding-space (`MSE(recon_vec, raw_embed)`) технически тот же тип loss'а, что у Dreamer-VAE pixel-recon, но raw LLM embeddings имеют scale ~100 на канал и dim ~2048 — MSE между двумя такими тензорами без выравнивания scale'ов нестабилен и доминирует WM total loss. BERT-MLM (vocab-level cross-entropy) bounded by softmax + log: `L_recon ∈ [0, log V]`. Tied lm_head из LLM экономит ~75MB параметров и даёт already-trained проекцию в vocab. Обучаемая часть — только `proj: Linear(D, H)` (~256k параметров).

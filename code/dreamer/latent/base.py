@@ -104,7 +104,7 @@ class LatentSpace(nn.Module):
         # h_0 — learnable, returned at the start of each rollout (broadcast-free)
         raise NotImplementedError
 
-    def encode_state(self, state: State) -> LatentState:
+    def encode_state(self, state: State, plan_text: str | None = None) -> LatentState:
         raise NotImplementedError
 
     def encode_cell(self, cell_idx: int) -> torch.Tensor:
@@ -124,5 +124,6 @@ class LatentSpace(nn.Module):
         self,
         reconstruction: StateReconstruction,
         target: State,
+        plan_text: str | None = None,
     ) -> torch.Tensor:
         raise NotImplementedError
