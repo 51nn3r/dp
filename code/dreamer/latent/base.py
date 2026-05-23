@@ -10,7 +10,7 @@ from dreamer.traces import EpisodeTrace, StepTrace
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LatentSpec:
     local_context_size: int
-    transition_context_size: int
+    memory_steps: int
     depth: int
     n_cells: int
     num_item_types: int
@@ -24,7 +24,7 @@ class LatentSpec:
     def __post_init__(self) -> None:
         for name, value in (
             ("local_context_size", self.local_context_size),
-            ("transition_context_size", self.transition_context_size),
+            ("memory_steps", self.memory_steps),
             ("depth", self.depth),
             ("n_cells", self.n_cells),
             ("num_item_types", self.num_item_types),
@@ -45,13 +45,6 @@ class LatentSpec:
                 f"({min_local}), got {self.local_context_size}"
             )
 
-        min_transition = self.plan_steps + self.cell_steps + self.result_steps
-        if self.transition_context_size < min_transition:
-            raise ValueError(
-                f"transition_context_size must be >= plan_steps + cell_steps + result_steps "
-                f"({min_transition}), got {self.transition_context_size}"
-            )
-
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SequenceItem:
@@ -64,7 +57,9 @@ class SequenceItem:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LatentState:
+    # z = observation latent [local_context_size, depth]
     z: torch.Tensor
+    # h = persistent memory tokens [memory_steps, depth]; carried step-to-step by WM
     h: torch.Tensor
     z_mask: torch.Tensor
     h_mask: torch.Tensor
@@ -80,8 +75,6 @@ class LatentStep:
     selected_cell: torch.Tensor
     selected_cell_idx: int
     result: torch.Tensor
-    h: torch.Tensor
-    h_mask: torch.Tensor
     next_state: LatentState
     metadata: dict = field(default_factory=dict)
 
@@ -108,7 +101,15 @@ class LatentSpace(nn.Module):
     def spec(self) -> LatentSpec:
         raise NotImplementedError
 
+    def initial_memory(self) -> torch.Tensor:
+        # h_0 — learnable, returned at the start of each rollout (broadcast-free)
+        raise NotImplementedError
+
     def encode_state(self, state: State) -> LatentState:
+        raise NotImplementedError
+
+    def encode_cell(self, cell_idx: int) -> torch.Tensor:
+        # one_hot(cell_idx) → Linear(C, D) → [1, D]; identifies which cell was chosen
         raise NotImplementedError
 
     def encode_step(self, step: StepTrace) -> LatentStep:

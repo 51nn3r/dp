@@ -1,14 +1,18 @@
+import random
+
 import torch
 from torch.nn import functional as F
 
-from dreamer.latent.base import LatentSpace, LatentState, LatentStep, LatentTrace
-from dreamer.llm_training import LLMTraceGradientTrainer
+from dreamer.action_scenario_executor import SequentialActionScenarioExecutor
+from dreamer.actor import Actor
+from dreamer.imagination import ImaginationRunner
+from dreamer.latent.base import LatentSpace, LatentState
 from dreamer.model_factory import DreamerComponents
 from dreamer.objectives import DreamerLosses
+from dreamer.omi_critic import OMICritic
+from dreamer.real_shapley_targets import RealCounterfactualShapleyTargetBuilder
 from dreamer.replay import ReplayBatch, ReplayBuffer, TraceReplayer
 from dreamer.rollout import DreamerRolloutRunner
-from dreamer.scoring import Scorer
-from dreamer.shapley_targets import ShapleyTargetBuilder
 from dreamer.traces import EpisodeTrace
 from dreamer.world_model import WorldModel
 
@@ -25,29 +29,13 @@ def _detach_state(state: LatentState) -> LatentState:
     )
 
 
-def _detach_step(step: LatentStep) -> LatentStep:
-    return LatentStep(
-        prev_state=_detach_state(step.prev_state),
-        plan=step.plan.detach(),
-        selected_cell=step.selected_cell.detach(),
-        selected_cell_idx=step.selected_cell_idx,
-        result=step.result.detach(),
-        h=step.h.detach(),
-        h_mask=step.h_mask,
-        next_state=_detach_state(step.next_state),
-        metadata=step.metadata,
-    )
-
-
-def _detach_trace(trace: LatentTrace) -> LatentTrace:
-    return LatentTrace(
-        final_state=_detach_state(trace.final_state),
-        steps=[_detach_step(s) for s in trace.steps],
-        metadata=trace.metadata,
-    )
-
-
 class WorldModelTrainer:
+    """Trains transition + reward + continue + reconstructor (teacher forcing).
+
+    Reward target per step = phi[t] from Shapley. Sparse fall-back (terminal
+    final_score on the last step) is used only when trace.phi is None.
+    """
+
     def __init__(
         self,
         world_model: WorldModel,
@@ -61,56 +49,64 @@ class WorldModelTrainer:
         self.optimizer = optimizer
 
     def train_step(self, batch: ReplayBatch) -> dict:
-        if batch.latent_traces is None:
-            raise ValueError("WorldModelTrainer requires ReplayBatch.latent_traces")
+        if not batch.latent_traces:
+            return {"skipped": True}
 
-        recon_losses: list[torch.Tensor] = []
         z_losses: list[torch.Tensor] = []
         reward_losses: list[torch.Tensor] = []
         continue_losses: list[torch.Tensor] = []
+        recon_losses: list[torch.Tensor] = []
 
         for trace, latent_trace in zip(batch.traces, batch.latent_traces):
-            n_steps = len(latent_trace.steps)
+            if not latent_trace.steps:
+                continue
+
+            phi = trace.phi  # may be None → falls back to terminal sparse reward
             for step_idx, (trace_step, latent_step) in enumerate(
                 zip(trace.steps, latent_trace.steps),
             ):
-                next_pred, reward_pred, continue_logit_pred = self.world_model(
+                # teacher forcing: WM sees real prev_state and real action latents
+                next_state_pred, reward_pred, continue_logit_pred = self.world_model(
                     latent_step.prev_state,
-                    latent_step.selected_cell,
                     latent_step.plan,
+                    latent_step.selected_cell,
                     latent_step.result,
                 )
-                z_losses.append(F.mse_loss(next_pred.z, latent_step.next_state.z.detach()))
-
-                reward_target = self._reward_target(trace, step_idx, n_steps, reward_pred)
+                z_losses.append(F.mse_loss(
+                    next_state_pred.z, latent_step.next_state.z.detach(),
+                ))
+                reward_target = self._reward_target(
+                    phi, step_idx, trace, len(latent_trace.steps), reward_pred,
+                )
                 reward_losses.append(F.mse_loss(reward_pred, reward_target))
-
                 continue_target = self._continue_target(
                     trace_step.next_state.done, continue_logit_pred,
                 )
                 continue_losses.append(F.binary_cross_entropy_with_logits(
                     continue_logit_pred, continue_target,
                 ))
-
                 recon = self.latent_space.reconstruct_state(latent_step.prev_state)
-                recon_losses.append(self.latent_space.reconstruction_loss(recon, trace_step.prev_state))
-
+                recon_losses.append(
+                    self.latent_space.reconstruction_loss(recon, trace_step.prev_state)
+                )
+            # also anchor the final_state through reconstruction
             recon_final = self.latent_space.reconstruct_state(latent_trace.final_state)
-            recon_losses.append(self.latent_space.reconstruction_loss(recon_final, trace.final_state))
+            recon_losses.append(
+                self.latent_space.reconstruction_loss(recon_final, trace.final_state)
+            )
 
         if not z_losses:
             return {"skipped": True}
 
-        recon_loss = torch.stack(recon_losses).mean()
         z_loss = torch.stack(z_losses).mean()
         reward_loss = torch.stack(reward_losses).mean()
         continue_loss = torch.stack(continue_losses).mean()
-
+        recon_loss = torch.stack(recon_losses).mean()
         total = self.losses.compute_total_loss(
-            reconstruction_loss=recon_loss,
             world_model_loss=z_loss,
             reward_loss=reward_loss,
             continue_loss=continue_loss,
+            reconstruction_loss=recon_loss,
         )
 
         self.optimizer.zero_grad()
@@ -119,19 +115,24 @@ class WorldModelTrainer:
 
         return {
             "total_loss": float(total.detach().item()),
-            "recon_loss": float(recon_loss.detach().item()),
             "z_loss": float(z_loss.detach().item()),
             "reward_loss": float(reward_loss.detach().item()),
             "continue_loss": float(continue_loss.detach().item()),
+            "recon_loss": float(recon_loss.detach().item()),
         }
 
     @staticmethod
     def _reward_target(
-        trace: EpisodeTrace,
+        phi: object | None,
         step_idx: int,
+        trace: EpisodeTrace,
         n_steps: int,
         reference: torch.Tensor,
     ) -> torch.Tensor:
+        # phi[t] if available (Shapley path); otherwise sparse terminal reward
+        if isinstance(phi, torch.Tensor) and phi.numel() == n_steps:
+            return phi[step_idx].to(dtype=reference.dtype, device=reference.device)
+
         is_last = step_idx == n_steps - 1
         value = trace.final_score if (is_last and trace.final_score is not None) else 0.0
 
@@ -140,114 +141,163 @@ class WorldModelTrainer:
     @staticmethod
     def _continue_target(done: bool, reference: torch.Tensor) -> torch.Tensor:
         value = 0.0 if done else 1.0
-
         return torch.as_tensor(value, dtype=reference.dtype, device=reference.device)
 
 
-class ActorCriticTrainer:
+class ImaginationActorCriticTrainer:
+    """Imagine H-step trajectories in latent space; train OMI + Actor.
+
+    plan_latents and result_latents are taken from the real trace (frozen).
+    Actor chooses cell each step; WM transitions and predicts reward.
+    OMI is trained on MC discounted returns; Actor uses REINFORCE w/ OMI baseline.
+    """
+
     def __init__(
         self,
         components: DreamerComponents,
+        runner: ImaginationRunner,
         losses: DreamerLosses,
-        target_builder: ShapleyTargetBuilder,
-        optimizer: torch.optim.Optimizer,
+        actor_optimizer: torch.optim.Optimizer,
+        critic_optimizer: torch.optim.Optimizer,
+        horizon: int = 4,
+        gamma: float = 0.95,
+        starts_per_batch: int = 16,
+        rng: random.Random | None = None,
     ):
+        if horizon < 1:
+            raise ValueError(f"horizon must be >= 1, got {horizon}")
+
+        if starts_per_batch < 1:
+            raise ValueError(f"starts_per_batch must be >= 1, got {starts_per_batch}")
+
         self.components = components
+        self.runner = runner
         self.losses = losses
-        self.target_builder = target_builder
-        self.optimizer = optimizer
+        self.actor_optimizer = actor_optimizer
+        self.critic_optimizer = critic_optimizer
+        self.horizon = horizon
+        self.gamma = gamma
+        self.starts_per_batch = starts_per_batch
+        self._rng = rng if rng is not None else random.Random()
 
     def train_step(self, batch: ReplayBatch) -> dict:
-        if batch.latent_traces is None:
-            raise ValueError("ActorCriticTrainer requires ReplayBatch.latent_traces")
-
-        value_losses: list[torch.Tensor] = []
-        actor_losses: list[torch.Tensor] = []
-        entropy_losses: list[torch.Tensor] = []
-        omi_losses: list[torch.Tensor] = []
-
-        for trace, latent_trace in zip(batch.traces, batch.latent_traces):
-            if not latent_trace.steps:
-                continue
-
-            latent_trace = _detach_trace(latent_trace)
-            targets = self.target_builder.build(trace)
-
-            for step_idx, latent_step in enumerate(latent_trace.steps):
-                value_pred = self.components.value_critic(latent_step.prev_state)
-                value_target = targets.step_values[step_idx].to(
-                    dtype=value_pred.dtype, device=value_pred.device,
-                )
-                value_losses.append(F.mse_loss(value_pred, value_target))
-
-                logits = self.components.actor.cell_selector(
-                    latent_step.prev_state, latent_step.plan,
-                )
-                log_probs = F.log_softmax(logits, dim=-1)
-                chosen_log_prob = log_probs[latent_step.selected_cell_idx]
-                advantage = targets.step_values[step_idx].to(
-                    dtype=chosen_log_prob.dtype, device=chosen_log_prob.device,
-                ).detach()
-                actor_losses.append(-chosen_log_prob * advantage)
-
-                probs = F.softmax(logits, dim=-1)
-                entropy = -(probs * log_probs).sum()
-                entropy_losses.append(entropy)
-
-                omi_input = self.components.omi_composer.compose(
-                    plan_embedding=latent_step.plan,
-                    selected_cell=latent_step.selected_cell,
-                    result_embedding=latent_step.result,
-                    latent_context=latent_step.prev_state.global_state,
-                )
-                omi_pred = self.components.omi_critic(omi_input)
-                omi_target = targets.step_values[step_idx].to(
-                    dtype=omi_pred.dtype, device=omi_pred.device,
-                )
-                omi_losses.append(F.mse_loss(omi_pred, omi_target))
-
-        if not value_losses:
+        # sample (trace_idx, step_idx) starts that have enough future plan/result latents
+        starts = self._sample_starts(batch)
+        if not starts:
             return {"skipped": True}
 
-        value_loss = torch.stack(value_losses).mean()
-        actor_loss = torch.stack(actor_losses).mean()
-        entropy_loss = torch.stack(entropy_losses).mean()
+        actor: Actor = self.components.actor
+        omi: OMICritic = self.components.omi_critic
+
+        omi_losses: list[torch.Tensor] = []
+        actor_terms: list[torch.Tensor] = []
+        entropy_terms: list[torch.Tensor] = []
+        for trace_idx, step_idx, h_effective in starts:
+            latent_trace = batch.latent_traces[trace_idx]
+            start_state = _detach_state(latent_trace.steps[step_idx].prev_state)
+            # frozen plan/result from the real trace, detached from any prior graph
+            plan_latents = [
+                latent_trace.steps[step_idx + h].plan.detach()
+                for h in range(h_effective)
+            ]
+            result_latents = [
+                latent_trace.steps[step_idx + h].result.detach()
+                for h in range(h_effective)
+            ]
+            traj = self.runner.imagine(
+                start_state=start_state,
+                plan_latents=plan_latents,
+                result_latents=result_latents,
+                actor=actor,
+                horizon=h_effective,
+                sample=True,
+            )
+            rewards = [s.reward.detach() for s in traj.steps]
+            returns = self._mc_returns(rewards, self.gamma)
+
+            # OMI loss — predict G_t from (state, plan, cell, result)
+            for t, s in enumerate(traj.steps):
+                v_hat = omi(s.state, s.plan, s.cell_latent, s.result)
+                omi_losses.append(F.mse_loss(v_hat, returns[t]))
+            # actor loss — REINFORCE with OMI baseline
+            for t, s in enumerate(traj.steps):
+                with torch.no_grad():
+                    baseline = omi(s.state, s.plan, s.cell_latent, s.result)
+
+                advantage = (returns[t] - baseline).detach()
+                log_probs = F.log_softmax(s.cell_logits, dim=-1)
+                actor_terms.append(-log_probs[s.cell_idx] * advantage)
+                probs = log_probs.exp()
+                entropy_terms.append(-(probs * log_probs).sum())
+
+        if not omi_losses:
+            return {"skipped": True}
+
         omi_loss = torch.stack(omi_losses).mean()
+        actor_loss = torch.stack(actor_terms).mean()
+        entropy = torch.stack(entropy_terms).mean()
 
-        total = self.losses.compute_total_loss(
-            value_loss=value_loss,
+        # critic step
+        self.critic_optimizer.zero_grad()
+        critic_total = self.losses.compute_total_loss(omi_loss=omi_loss)
+        critic_total.backward(retain_graph=True)
+        self.critic_optimizer.step()
+
+        # actor step
+        self.actor_optimizer.zero_grad()
+        actor_total = self.losses.compute_total_loss(
             actor_loss=actor_loss,
-            entropy_loss=entropy_loss,
-            omi_loss=omi_loss,
+            entropy_loss=entropy,
         )
-
-        self.optimizer.zero_grad()
-        total.backward()
-        self.optimizer.step()
+        actor_total.backward()
+        self.actor_optimizer.step()
 
         return {
-            "total_loss": float(total.detach().item()),
-            "value_loss": float(value_loss.detach().item()),
-            "actor_loss": float(actor_loss.detach().item()),
-            "entropy_loss": float(entropy_loss.detach().item()),
             "omi_loss": float(omi_loss.detach().item()),
+            "actor_loss": float(actor_loss.detach().item()),
+            "entropy": float(entropy.detach().item()),
         }
+
+    def _sample_starts(self, batch: ReplayBatch) -> list[tuple[int, int, int]]:
+        starts: list[tuple[int, int, int]] = []
+        candidates: list[tuple[int, int, int]] = []
+        for trace_idx, lt in enumerate(batch.latent_traces):
+            n = len(lt.steps)
+            for step_idx in range(n):
+                h_effective = min(self.horizon, n - step_idx)
+                if h_effective >= 1:
+                    candidates.append((trace_idx, step_idx, h_effective))
+        if not candidates:
+            return starts
+
+        k = min(self.starts_per_batch, len(candidates))
+        return self._rng.sample(candidates, k)
+
+    @staticmethod
+    def _mc_returns(rewards: list[torch.Tensor], gamma: float) -> list[torch.Tensor]:
+        returns: list[torch.Tensor] = []
+        running = torch.zeros(())
+        for r in reversed(rewards):
+            running = r + gamma * running
+            returns.append(running.clone())
+
+        returns.reverse()
+        return returns
 
 
 class DreamerTrainer:
+    """Top-level orchestrator: rollout → Shapley → encode → WM → AC → LLM (optional)."""
+
     def __init__(
         self,
         rollout_runner: DreamerRolloutRunner,
         replay_buffer: ReplayBuffer,
         trace_replayer: TraceReplayer,
-        components: DreamerComponents,
-        scorer: Scorer,
-        target_builder: ShapleyTargetBuilder,
-        losses: DreamerLosses,
+        shapley_target_builder: RealCounterfactualShapleyTargetBuilder | None,
         world_model_trainer: WorldModelTrainer,
-        actor_critic_trainer: ActorCriticTrainer,
-        batch_size: int = 8,
-        llm_trace_trainer: LLMTraceGradientTrainer | None = None,
+        actor_critic_trainer: ImaginationActorCriticTrainer,
+        batch_size: int = 4,
+        llm_trace_trainer=None,
     ):
         if batch_size < 1:
             raise ValueError(f"batch_size must be >= 1, got {batch_size}")
@@ -255,35 +305,39 @@ class DreamerTrainer:
         self.rollout_runner = rollout_runner
         self.replay_buffer = replay_buffer
         self.trace_replayer = trace_replayer
-        self.components = components
-        self.scorer = scorer
-        self.target_builder = target_builder
-        self.losses = losses
+        self.shapley_target_builder = shapley_target_builder
         self.world_model_trainer = world_model_trainer
         self.actor_critic_trainer = actor_critic_trainer
         self.llm_trace_trainer = llm_trace_trainer
         self.batch_size = batch_size
 
     def train_step(self, query: str) -> dict:
+        # 1. real rollout — produces a trace and pushes it into the buffer
         trace = self.rollout_runner.run(query)
         self.replay_buffer.add(trace)
-
         metrics: dict = {"rollout_score": trace.final_score}
-
         if len(self.replay_buffer) < self.batch_size:
             metrics["skipped"] = True
             return metrics
 
+        # 2. sample traces; compute Shapley phi if builder provided (otherwise vanilla sparse)
         traces = self.replay_buffer.sample(self.batch_size)
-        batch = self.trace_replayer.replay(traces)
+        if self.shapley_target_builder is None:
+            annotated = traces
+        else:
+            annotated = [t.with_phi(self.shapley_target_builder.build(t)) for t in traces]
 
+        # 3. re-encode (fresh latent_space weights → must encode every step)
+        batch = self.trace_replayer.encode(annotated)
+
+        # 4. WM training on (trace, latent_trace, phi)
         metrics["world_model"] = self.world_model_trainer.train_step(batch)
+        # 5. imagination AC (latent only — no env, no LLM)
         metrics["actor_critic"] = self.actor_critic_trainer.train_step(batch)
-
+        # 6. LLM/XGBLoRA training (optional — needs real LLM)
         if self.llm_trace_trainer is not None:
             metrics["llm"] = self.llm_trace_trainer.train_step(
-                traces=batch.traces,
-                latent_traces=batch.latent_traces,
+                traces=batch.traces, latent_traces=batch.latent_traces,
             )
 
         return metrics

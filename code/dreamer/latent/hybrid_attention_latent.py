@@ -82,7 +82,7 @@ class HybridAttentionLatentSpace(LatentSpace):
         depth: int,
         n_cells: int,
         local_context_size: int,
-        transition_context_size: int,
+        memory_steps: int,
         attention_layers: int = 2,
         attention_heads: int = 4,
         dropout: float = 0.0,
@@ -96,7 +96,7 @@ class HybridAttentionLatentSpace(LatentSpace):
 
         self._spec = LatentSpec(
             local_context_size=local_context_size,
-            transition_context_size=transition_context_size,
+            memory_steps=memory_steps,
             depth=depth,
             n_cells=n_cells,
             num_item_types=NUM_ITEM_TYPES,
@@ -148,14 +148,32 @@ class HybridAttentionLatentSpace(LatentSpace):
             feature_dim=TEXT_FEATURE_DIM,
         )
         self.reconstruction_loss_module = HybridAttentionReconstructionLoss()
+        # h_0 — learnable initial memory shared across all traces
+        self.initial_memory_tokens = nn.Parameter(
+            torch.randn(memory_steps, depth) * 0.02,
+        )
+        # cell_idx → [1, D] via one_hot + Linear (SPEC.md § 1.7)
+        self.cell_indicator_proj = nn.Linear(n_cells, depth)
 
     @property
     def spec(self) -> LatentSpec:
         return self._spec
 
+    def initial_memory(self) -> torch.Tensor:
+        return self.initial_memory_tokens
+
+    def encode_cell(self, cell_idx: int) -> torch.Tensor:
+        if not 0 <= cell_idx < self._spec.n_cells:
+            raise ValueError(f"cell_idx {cell_idx} out of range [0, {self._spec.n_cells})")
+
+        device = self._device()
+        one_hot = torch.zeros(self._spec.n_cells, device=device)
+        one_hot[cell_idx] = 1.0
+
+        return self.cell_indicator_proj(one_hot).unsqueeze(0)
+
     def encode_state(self, state: State) -> LatentState:
         device = self._device()
-        dtype = self.global_position_embedding.weight.dtype
 
         item_tokens, item_mask = self._encode_state_items(state)
         z_input, z_mask = self._pad_z(item_tokens, item_mask)
@@ -164,24 +182,15 @@ class HybridAttentionLatentSpace(LatentSpace):
         z = encoded.squeeze(0)
         global_state = global_state.squeeze(0)
         cells = self._extract_cells(z)
-
-        h_zero = torch.zeros(
-            self._spec.transition_context_size,
-            self._spec.depth,
-            device=device,
-            dtype=dtype,
-        )
-        h_mask_zero = torch.zeros(
-            self._spec.transition_context_size,
-            dtype=torch.bool,
-            device=device,
-        )
+        # h is filled by initial_memory at rollout start, or by WM.transition between steps
+        h = self.initial_memory_tokens
+        h_mask = torch.ones(self._spec.memory_steps, dtype=torch.bool, device=device)
 
         return LatentState(
             z=z,
-            h=h_zero,
+            h=h,
             z_mask=z_mask,
-            h_mask=h_mask_zero,
+            h_mask=h_mask,
             global_state=global_state,
             cells=cells,
         )
@@ -190,28 +199,20 @@ class HybridAttentionLatentSpace(LatentSpace):
         prev_latent = self.encode_state(step.prev_state)
         next_latent = self.encode_state(step.next_state)
 
-        plan_tokens, plan_mask = self.window_item_encoder.encode(
+        plan_tokens, _ = self.window_item_encoder.encode(
             text=step.plan_text,
             item_type=PLAN,
             window_spec=self.plan_spec,
             cell_idx=None,
         )
-
-        cell_tokens = self._extract_cell_token_block(prev_latent.z, step.selected_cell_idx)
-        cell_mask = prev_latent.z_mask[
-            self._cell_start(step.selected_cell_idx):self._cell_end(step.selected_cell_idx)
-        ]
-
-        result_tokens, result_mask = self.window_item_encoder.encode(
+        # cell latent is a single indicator token [1, D], not the cell-content block
+        cell_tokens = self.encode_cell(step.selected_cell_idx)
+        result_tokens, _ = self.window_item_encoder.encode(
             text=step.result_text,
             item_type=RESULT,
             window_spec=self.result_spec,
             cell_idx=step.selected_cell_idx,
         )
-
-        h_concat = torch.cat([plan_tokens, cell_tokens, result_tokens], dim=0)
-        h_mask_concat = torch.cat([plan_mask, cell_mask, result_mask], dim=0)
-        h, h_mask = self._pad_h(h_concat, h_mask_concat)
 
         return LatentStep(
             prev_state=prev_latent,
@@ -219,8 +220,6 @@ class HybridAttentionLatentSpace(LatentSpace):
             selected_cell=cell_tokens,
             selected_cell_idx=step.selected_cell_idx,
             result=result_tokens,
-            h=h,
-            h_mask=h_mask,
             next_state=next_latent,
         )
 
@@ -235,7 +234,6 @@ class HybridAttentionLatentSpace(LatentSpace):
         z = latent.z.unsqueeze(0) if is_single else latent.z
         z_mask = latent.z_mask.unsqueeze(0) if is_single else latent.z_mask
         recon = self.reconstructor(z, z_mask)
-
         if not is_single:
             return recon
 
@@ -321,8 +319,10 @@ class HybridAttentionLatentSpace(LatentSpace):
     def _state_item_spec_and_cell(self, item: SequenceItem) -> tuple[WindowSpec, int | None]:
         if item.item_type == QUERY:
             return self.query_spec, None
+
         if item.item_type == CELL:
             return self.cell_spec, item.cell_idx
+
         raise ValueError(f"unexpected item_type from state_to_items: {item.item_type!r}")
 
     def _pad_z(
@@ -331,13 +331,6 @@ class HybridAttentionLatentSpace(LatentSpace):
         mask: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         return self._pad_to(tokens, mask, self._spec.local_context_size)
-
-    def _pad_h(
-        self,
-        tokens: torch.Tensor,
-        mask: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        return self._pad_to(tokens, mask, self._spec.transition_context_size)
 
     @staticmethod
     def _pad_to(
@@ -348,6 +341,7 @@ class HybridAttentionLatentSpace(LatentSpace):
         cur = tokens.shape[0]
         if cur == target_size:
             return tokens, mask
+
         if cur > target_size:
             return tokens[:target_size], mask[:target_size]
 

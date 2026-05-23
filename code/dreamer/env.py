@@ -61,3 +61,14 @@ class Env:
         )
 
         return self._state
+
+    def snapshot(self) -> State:
+        if self._state is None:
+            raise RuntimeError("env not initialized: call reset() first")
+
+        return self._state
+
+    def restore(self, snapshot: State) -> State:
+        self._state = snapshot
+
+        return snapshot

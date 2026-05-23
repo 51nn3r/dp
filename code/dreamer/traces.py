@@ -34,11 +34,16 @@ class EpisodeTrace:
     final_state: State
     final_answer: str | None = None
     final_score: float | None = None
+    phi: object | None = None
     metadata: dict = field(default_factory=dict)
 
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class CriticTargets:
-    step_values: object | None = None
-    omi_rewards: object | None = None
-    metadata: dict = field(default_factory=dict)
+    def with_phi(self, phi: object) -> "EpisodeTrace":
+        return EpisodeTrace(
+            query=self.query,
+            steps=self.steps,
+            final_state=self.final_state,
+            final_answer=self.final_answer,
+            final_score=self.final_score,
+            phi=phi,
+            metadata=self.metadata,
+        )

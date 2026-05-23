@@ -1,7 +1,9 @@
-"""Manual end-to-end check of the Dreamer + XGBLoRA + LLM pipeline.
+"""End-to-end pipeline check for the new Shapley-Dreamer architecture.
 
-Runs each training phase in isolation, prints metrics and verifies that the
-relevant parameters actually changed. Intended for human review.
+Wires the full stack (rollout, real-counterfactual Shapley, replay, WM,
+imagination, actor-critic) with a tiny real LLM (tiny-Llama) and runs
+several train_steps. Prints metrics and verifies that WM/actor/critic
+parameters actually change between steps.
 
 Usage:
     python scripts/manual_pipeline_check.py
@@ -11,269 +13,196 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "code"))
 
-import torch  # noqa: E402
+import torch
 
-from benchmarking.arithmetic import ArithmeticDatasetGenerator
+from dreamer.action_scenario_executor import (  # noqa: E402
+    SequentialActionScenarioExecutor,
+)
 from dreamer.actor import HeuristicCellSelector
 from dreamer.env import Env
+from dreamer.imagination import ImaginationRunner
 from dreamer.latent.factory import LatentSpaceFactory
-from dreamer.llm_actor import LLMTopKPlanGenerator, LLMTopKResultGenerator
-from dreamer.llm_latent import SoftTokenLatentProjector
-from dreamer.llm_training import LLMTraceGradientTrainer
 from dreamer.model_factory import DreamerModelFactory
 from dreamer.objectives import DreamerLosses, LossWeights
 from dreamer.prompts import PlannerPromptBuilder, ResultPromptBuilder
+from dreamer.real_shapley_targets import RealCounterfactualShapleyTargetBuilder
 from dreamer.replay import ReplayBuffer, TraceReplayer
 from dreamer.rollout import DreamerRolloutRunner
 from dreamer.scoring import ArithmeticScorer
-from dreamer.shapley_targets import ShapleyTargetBuilder
-from dreamer.training import ActorCriticTrainer, DreamerTrainer, WorldModelTrainer
-from nn.patching.xgb_lora_patcher import XGBLoRAConfig, XGBLoRAPatcher
+from dreamer.training import (  # noqa: E402
+    DreamerTrainer,
+    ImaginationActorCriticTrainer,
+    WorldModelTrainer,
+)
 from nn.providers.local.local_embedding_model import LocalEmbeddingModel
 from nn.providers.local.local_model_loader import LocalModelLoader
 from nn.providers.local.local_qa_model import LocalQAModel
+from shapley import ExactShapleyComputor
 
 
 TINY_LLAMA = "hf-internal-testing/tiny-random-LlamaForCausalLM"
-TOP_K = 4
-DEPTH = 16
-PLAN_STEPS = 2
-RESULT_STEPS = 2
 
 
-def banner(title: str) -> None:
-    bar = "=" * 70
-    print(f"\n{bar}\n  {title}\n{bar}")
+def print_section(title: str) -> None:
+    bar = "=" * len(title)
+    print(f"\n{bar}\n{title}\n{bar}")
 
 
-def snapshot(named_params) -> dict[str, torch.Tensor]:
-    return {n: p.detach().clone() for n, p in named_params}
-
-
-def changed_summary(name: str, before: dict[str, torch.Tensor], after_named) -> None:
-    after = dict(after_named)
-    diffs = [((after[n].detach() - b).abs().max().item(), n) for n, b in before.items()]
-    diffs.sort(reverse=True)
-    top_diff, top_name = diffs[0]
-    mark = "OK" if top_diff > 0 else "NO CHANGE"
-    print(f"  [{mark}] {name}: max|Δ| = {top_diff:.6e}  (param: {top_name})")
-
-
-def fake_shapley(value_fn, n: int) -> dict[int, float]:
-    return {i: 1.0 for i in range(n)}
-
-
-def latent_space_config(embedding_dim: int) -> dict:
+def latent_config(embedding_dim: int) -> dict:
     return {
         "type": "hybrid_attention",
         "embedding_dim": embedding_dim,
-        "depth": DEPTH,
+        "depth": 64,
         "n_cells": 2,
         "local_context_size": 6,
-        "transition_context_size": 6,
+        "memory_steps": 4,
         "attention_layers": 1,
         "attention_heads": 4,
         "windowing": {
             "strategy": "arithmetic",
             "query": {"output_steps": 2, "min_window_size": 1},
             "cell": {"output_steps": 2, "min_window_size": 1},
-            "plan": {"output_steps": PLAN_STEPS, "min_window_size": 1},
-            "result": {"output_steps": RESULT_STEPS, "min_window_size": 1},
+            "plan": {"output_steps": 2, "min_window_size": 1},
+            "result": {"output_steps": 2, "min_window_size": 1},
         },
     }
 
 
+def snapshot_params(module: torch.nn.Module) -> dict[str, torch.Tensor]:
+    return {n: p.detach().clone() for n, p in module.named_parameters()}
+
+
+def report_param_changes(label: str, before: dict, module: torch.nn.Module) -> int:
+    changed = 0
+    for name, p in module.named_parameters():
+        if not torch.allclose(before[name], p.detach()):
+            changed += 1
+
+    total = sum(1 for _ in module.named_parameters())
+    print(f"  {label:<14}: {changed}/{total} params updated")
+    return changed
+
+
 def main() -> None:
     torch.manual_seed(0)
+    print_section("Loading tiny-Llama + embedding model")
+    bundle = LocalModelLoader().load_causal_lm(TINY_LLAMA, device="cpu", dtype="float32")
+    embedding_model = LocalEmbeddingModel(bundle, max_length=32)
+    qa = LocalQAModel(bundle)
 
-    banner("Phase 0: Load tiny LLM + apply XGBLoRA")
-    bundle = LocalModelLoader().load_causal_lm(
-        TINY_LLAMA, device="cpu", dtype="float32",
-    )
-    total_params = sum(p.numel() for p in bundle.model.parameters())
-    print(f"  model: {TINY_LLAMA}")
-    print(f"  hidden_size = {bundle.model.config.hidden_size}, "
-          f"num_layers = {bundle.model.config.num_hidden_layers}")
-    print(f"  total LLM params: {total_params:,}")
-
-    patcher = XGBLoRAPatcher()
-    patcher.apply(bundle.model, XGBLoRAConfig(rank=2, target_modules=("q_proj", "v_proj")))
-    trainable = patcher.trainable_parameters(bundle.model)
-    print(f"  XGBLoRA applied (rank=2, target=q_proj,v_proj)")
-    print(f"  trainable LoRA params: {sum(p.numel() for p in trainable):,}")
-
-    banner("Phase 1: Build Dreamer components")
-    qa_model = LocalQAModel(bundle, default_max_new_tokens=4)
-    embedding_model = LocalEmbeddingModel(bundle, pooling="mean", max_length=32)
-    components = DreamerModelFactory(
-        LatentSpaceFactory(embedding_model=embedding_model),
-    ).build({
-        "latent_space": latent_space_config(embedding_model.embedding_dim),
+    print_section("Building Dreamer components")
+    latent_factory = LatentSpaceFactory(embedding_model=embedding_model)
+    components = DreamerModelFactory(latent_factory).build({
+        "latent_space": latent_config(embedding_model.embedding_dim),
         "world_model": {"attention_layers": 1, "attention_heads": 4},
-        "actor": {"type": "latent_reasoning"},
+        "omi": {"attention_layers": 1, "attention_heads": 4},
     })
-    spec = components.latent_space.spec
-    print(f"  spec: T_z={spec.local_context_size}, T_h={spec.transition_context_size}, "
-          f"D={spec.depth}, C={spec.n_cells}")
-    print(f"  components: latent_space, world_model, actor, value_critic, "
-          f"omi_critic, omi_composer")
 
-    banner("Phase 2: Discrete rollout (cell-of-thought)")
-    env = Env(n_cells=2, max_steps=2)
+    selector = HeuristicCellSelector(mode="first_empty")
     scorer = ArithmeticScorer()
-    rollout_runner = DreamerRolloutRunner(
+    planner_pb = PlannerPromptBuilder()
+    result_pb = ResultPromptBuilder()
+
+    env = Env(n_cells=2, max_steps=2)
+    rollout = DreamerRolloutRunner(
         env=env,
-        planner_qa_model=qa_model,
-        result_qa_model=qa_model,
-        cell_selector=HeuristicCellSelector(mode="first_empty"),
-        planner_prompt_builder=PlannerPromptBuilder(),
-        result_prompt_builder=ResultPromptBuilder(),
+        planner_qa_model=qa,
+        result_qa_model=qa,
+        cell_selector=selector,
+        planner_prompt_builder=planner_pb,
+        result_prompt_builder=result_pb,
         scorer=scorer,
     )
-    example = ArithmeticDatasetGenerator(seed=0).generate(1)[0]
-    print(f"  query: {example.query!r}, expected answer: {example.answer}")
-    trace = rollout_runner.run(example.query)
-    print(f"  trace steps: {len(trace.steps)}, "
-          f"final_answer={trace.final_answer!r}, final_score={trace.final_score}")
-    for i, step in enumerate(trace.steps):
-        plan_preview = (step.plan_text or "").strip()[:32]
-        result_preview = (step.result_text or "").strip()[:32]
-        print(f"    step {i}: cell={step.selected_cell_idx}, "
-              f"plan={plan_preview!r}, result={result_preview!r}")
-
-    banner("Phase 3: Replay + latent encoding")
-    replay_buffer = ReplayBuffer(capacity=4)
-    replay_buffer.add(trace)
-    trace_replayer = TraceReplayer(
-        planner_qa_model=qa_model,
-        result_qa_model=qa_model,
-        cell_selector=components.actor.cell_selector,
-        planner_prompt_builder=PlannerPromptBuilder(),
-        result_prompt_builder=ResultPromptBuilder(),
-        latent_space=components.latent_space,
-        max_new_tokens=4,
-        top_k=TOP_K,
-    )
-    batch = trace_replayer.replay([trace])
-    latent_trace = batch.latent_traces[0]
-    print(f"  ReplayBatch: traces={len(batch.traces)}, latent_traces={len(batch.latent_traces)}")
-    print(f"  latent step[0]: prev_state.z={tuple(latent_trace.steps[0].prev_state.z.shape)}, "
-          f"h={tuple(latent_trace.steps[0].h.shape)}, "
-          f"plan={tuple(latent_trace.steps[0].plan.shape)}, "
-          f"selected_cell={tuple(latent_trace.steps[0].selected_cell.shape)}, "
-          f"result={tuple(latent_trace.steps[0].result.shape)}")
-    print(f"  per-step plan logits shape: "
-          f"{tuple(batch.plan_logits[0][0].shape) if batch.plan_logits[0] else 'empty'}")
-    print(f"  per-step actor logits shape: "
-          f"{tuple(batch.actor_logits[0][0].shape) if batch.actor_logits[0] else 'empty'}")
-
-    banner("Phase 4: Shapley targets")
-    target_builder = ShapleyTargetBuilder(
-        latent_space=components.latent_space,
-        world_model=components.world_model,
+    executor = SequentialActionScenarioExecutor(
+        env=env,
+        planner_qa_model=qa,
+        result_qa_model=qa,
+        cell_selector=selector,
+        planner_prompt_builder=planner_pb,
+        result_prompt_builder=result_pb,
         scorer=scorer,
-        step_estimator=fake_shapley,
     )
-    targets = target_builder.build(trace)
-    print(f"  step_values = {targets.step_values.tolist()}")
+    target_builder = RealCounterfactualShapleyTargetBuilder(
+        computor=ExactShapleyComputor(), executor=executor,
+    )
 
-    banner("Phase 5: WorldModelTrainer.train_step")
-    losses = DreamerLosses(LossWeights())
+    replay = ReplayBuffer(capacity=16)
+    replayer = TraceReplayer(latent_space=components.latent_space)
+    losses = DreamerLosses(LossWeights(reconstruction_loss=0.1))
+
     wm_params = (
-        list(components.latent_space.parameters())
-        + list(components.world_model.parameters())
+        list(components.world_model.parameters())
+        + list(components.latent_space.parameters())
     )
+    wm_optim = torch.optim.AdamW(wm_params, lr=1e-3)
+    actor_optim = torch.optim.AdamW(components.actor.parameters(), lr=1e-3)
+    critic_optim = torch.optim.AdamW(components.omi_critic.parameters(), lr=1e-3)
+
     wm_trainer = WorldModelTrainer(
         world_model=components.world_model,
         latent_space=components.latent_space,
         losses=losses,
-        optimizer=torch.optim.Adam(wm_params, lr=1e-3),
+        optimizer=wm_optim,
     )
-    wm_before = snapshot(components.world_model.named_parameters())
-    wm_metrics = wm_trainer.train_step(batch)
-    print(f"  metrics: {wm_metrics}")
-    changed_summary("world_model", wm_before, components.world_model.named_parameters())
-
-    banner("Phase 6: ActorCriticTrainer.train_step")
-    ac_params = (
-        list(components.actor.parameters())
-        + list(components.value_critic.parameters())
-        + list(components.omi_critic.parameters())
+    runner = ImaginationRunner(
+        world_model=components.world_model, latent_space=components.latent_space,
     )
-    ac_trainer = ActorCriticTrainer(
+    ac_trainer = ImaginationActorCriticTrainer(
         components=components,
+        runner=runner,
         losses=losses,
-        target_builder=target_builder,
-        optimizer=torch.optim.Adam(ac_params, lr=1e-3),
+        actor_optimizer=actor_optim,
+        critic_optimizer=critic_optim,
+        horizon=2,
+        gamma=0.95,
+        starts_per_batch=4,
     )
-    value_before = snapshot(components.value_critic.named_parameters())
-    omi_before = snapshot(components.omi_critic.named_parameters())
-    actor_before = snapshot(components.actor.named_parameters())
-    ac_metrics = ac_trainer.train_step(batch)
-    print(f"  metrics: {ac_metrics}")
-    changed_summary("value_critic", value_before, components.value_critic.named_parameters())
-    changed_summary("omi_critic", omi_before, components.omi_critic.named_parameters())
-    changed_summary("actor", actor_before, components.actor.named_parameters())
-
-    banner("Phase 7: LLMTraceGradientTrainer.train_step")
-    plan_projector = SoftTokenLatentProjector(
-        input_dim=bundle.model.config.hidden_size, depth=DEPTH, output_steps=PLAN_STEPS,
-    )
-    result_projector = SoftTokenLatentProjector(
-        input_dim=bundle.model.config.hidden_size, depth=DEPTH, output_steps=RESULT_STEPS,
-    )
-    plan_generator = LLMTopKPlanGenerator(qa_model=qa_model, projector=plan_projector, top_k=TOP_K)
-    result_generator = LLMTopKResultGenerator(qa_model=qa_model, projector=result_projector, top_k=TOP_K)
-    llm_params = (
-        list(patcher.trainable_parameters(bundle.model))
-        + list(plan_projector.parameters())
-        + list(result_projector.parameters())
-    )
-    llm_trainer = LLMTraceGradientTrainer(
-        plan_generator=plan_generator,
-        result_generator=result_generator,
-        omi_critic=components.omi_critic,
-        omi_composer=components.omi_composer,
-        planner_prompt_builder=PlannerPromptBuilder(),
-        result_prompt_builder=ResultPromptBuilder(),
-        optimizer=torch.optim.AdamW(llm_params, lr=1e-3),
-    )
-    lora_b_named = [(n, p) for n, p in bundle.model.named_parameters() if "lora_b" in n]
-    lora_b_before = snapshot(lora_b_named)
-    plan_proj_before = snapshot(plan_projector.named_parameters())
-    omi_before_llm = snapshot(components.omi_critic.named_parameters())
-    llm_metrics = llm_trainer.train_step(batch.traces, batch.latent_traces)
-    print(f"  metrics: {llm_metrics}")
-    changed_summary("lora_b (XGBLoRA)", lora_b_before,
-                    [(n, p) for n, p in bundle.model.named_parameters() if "lora_b" in n])
-    changed_summary("plan_projector", plan_proj_before, plan_projector.named_parameters())
-    changed_summary("omi_critic (must NOT change here)",
-                    omi_before_llm, components.omi_critic.named_parameters())
-
-    banner("Phase 8: DreamerTrainer.train_step (full end-to-end)")
-    full_trainer = DreamerTrainer(
-        rollout_runner=rollout_runner,
-        replay_buffer=replay_buffer,
-        trace_replayer=trace_replayer,
-        components=components,
-        scorer=scorer,
-        target_builder=target_builder,
-        losses=losses,
+    trainer = DreamerTrainer(
+        rollout_runner=rollout,
+        replay_buffer=replay,
+        trace_replayer=replayer,
+        shapley_target_builder=target_builder,
         world_model_trainer=wm_trainer,
         actor_critic_trainer=ac_trainer,
-        llm_trace_trainer=llm_trainer,
-        batch_size=1,
+        batch_size=2,
     )
-    example2 = ArithmeticDatasetGenerator(seed=1).generate(1)[0]
-    print(f"  query: {example2.query!r}, expected answer: {example2.answer}")
-    full_metrics = full_trainer.train_step(example2.query)
-    print(f"  rollout_score: {full_metrics['rollout_score']}")
-    print(f"  world_model: {full_metrics['world_model']}")
-    print(f"  actor_critic: {full_metrics['actor_critic']}")
-    print(f"  llm: {full_metrics['llm']}")
 
-    patcher.remove(bundle.model)
-    banner("DONE")
+    print_section("Snapshot parameters BEFORE training")
+    wm_before = snapshot_params(components.world_model)
+    actor_before = snapshot_params(components.actor)
+    omi_before = snapshot_params(components.omi_critic)
+    latent_before = snapshot_params(components.latent_space)
+
+    print_section("Running 4 train_steps")
+    queries = ["3 + 5", "7 + 11", "2 + 9", "4 + 6"]
+    for step_i, query in enumerate(queries):
+        metrics = trainer.train_step(query)
+        print(f"\nstep {step_i}  query={query!r}")
+        if metrics.get("skipped"):
+            print(f"  skipped (buffer={len(replay)})")
+            continue
+
+        print(f"  rollout_score = {metrics['rollout_score']}")
+        wm = metrics.get("world_model", {})
+        if not wm.get("skipped"):
+            print(
+                f"  WM:  total={wm['total_loss']:.4f}  "
+                f"reward={wm['reward_loss']:.4f}  "
+                f"recon={wm['recon_loss']:.4f}"
+            )
+
+        ac = metrics.get("actor_critic", {})
+        if not ac.get("skipped"):
+            print(
+                f"  AC:  omi={ac['omi_loss']:.4f}  "
+                f"actor={ac['actor_loss']:.4f}  entropy={ac['entropy']:.4f}"
+            )
+
+    print_section("Snapshot parameters AFTER training")
+    report_param_changes("world_model", wm_before, components.world_model)
+    report_param_changes("latent_space", latent_before, components.latent_space)
+    report_param_changes("actor", actor_before, components.actor)
+    report_param_changes("omi_critic", omi_before, components.omi_critic)
 
 
 if __name__ == "__main__":

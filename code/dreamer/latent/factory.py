@@ -56,7 +56,7 @@ class LatentSpaceFactory:
             depth=config["depth"],
             n_cells=config["n_cells"],
             local_context_size=config["local_context_size"],
-            transition_context_size=config["transition_context_size"],
+            memory_steps=config["memory_steps"],
             attention_layers=config.get("attention_layers", 2),
             attention_heads=config.get("attention_heads", 4),
             dropout=config.get("dropout", 0.0),
