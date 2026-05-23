@@ -40,12 +40,16 @@ class LLMTraceGradientTrainer:
         optimizer: torch.optim.Optimizer,
         ce_weight: float = 1.0,
         omi_weight: float = 1.0,
+        grad_clip_norm: float = 1.0,
     ):
         if ce_weight < 0:
             raise ValueError(f"ce_weight must be >= 0, got {ce_weight}")
 
         if omi_weight < 0:
             raise ValueError(f"omi_weight must be >= 0, got {omi_weight}")
+
+        if grad_clip_norm <= 0:
+            raise ValueError(f"grad_clip_norm must be > 0, got {grad_clip_norm}")
 
         self.plan_generator = plan_generator
         self.result_generator = result_generator
@@ -56,6 +60,7 @@ class LLMTraceGradientTrainer:
         self.optimizer = optimizer
         self.ce_weight = ce_weight
         self.omi_weight = omi_weight
+        self.grad_clip_norm = grad_clip_norm
 
     def train_step(
         self,
@@ -101,12 +106,16 @@ class LLMTraceGradientTrainer:
 
         self.optimizer.zero_grad()
         total.backward()
+        # clip before step — keeps fp16 LoRA from blowing up after a single bad batch
+        trainable = [p for group in self.optimizer.param_groups for p in group['params']]
+        clipped_norm = float(torch.nn.utils.clip_grad_norm_(trainable, self.grad_clip_norm))
         self.optimizer.step()
 
         return {
             "total_loss": float(total.detach().item()),
             "ce_loss": float(ce_loss.detach().item()),
             "omi_score": float(omi_score.detach().item()),
+            "grad_norm": clipped_norm,
         }
 
 
