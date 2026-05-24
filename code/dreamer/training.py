@@ -343,7 +343,13 @@ class ImaginationActorCriticTrainer:
 
 
 class DreamerTrainer:
-    """Top-level orchestrator: rollout → Shapley → encode → WM → AC → LLM (optional)."""
+    """Top-level orchestrator: fitted-iteration round = phi-annotate new rollouts,
+    then run WM / AC / LLM trainers for `*_epochs_per_round` honest passes
+    (shuffle the whole replay, iterate mini-batches, repeat).
+
+    Sample + encode happens inside each inner loop iteration so encoder stays
+    co-trained with WM (gradient through z reaches latent_space params).
+    """
 
     def __init__(
         self,
@@ -356,9 +362,15 @@ class DreamerTrainer:
         batch_size: int = 4,
         llm_trace_trainer=None,
         logger: CLILogger | None = None,
+        wm_epochs_per_round: int = 1,
+        ac_epochs_per_round: int = 1,
+        llm_epochs_per_round: int = 1,
     ):
         if batch_size < 1:
             raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+
+        if wm_epochs_per_round < 0 or ac_epochs_per_round < 0 or llm_epochs_per_round < 0:
+            raise ValueError("*_epochs_per_round must be >= 0")
 
         self.rollout_runner = rollout_runner
         self.replay_buffer = replay_buffer
@@ -369,45 +381,102 @@ class DreamerTrainer:
         self.llm_trace_trainer = llm_trace_trainer
         self.batch_size = batch_size
         self.logger = logger or CLILogger(enabled=False)
+        self.wm_epochs_per_round = wm_epochs_per_round
+        self.ac_epochs_per_round = ac_epochs_per_round
+        self.llm_epochs_per_round = llm_epochs_per_round
 
     def train_step(self, query: str) -> dict:
-        # legacy single-query API: 1 rollout + 1 training pass
+        # legacy single-query API
         trace = self.rollout_runner.run(query)
-        return self.train_on_batch([trace])
+        return self.train_round([trace])
 
-    def train_on_batch(self, new_traces: list) -> dict:
-        # rollout split from training: caller can push N parallel rollouts per tick
-        for t in new_traces:
+    def train_round(self, new_traces: list) -> dict:
+        # phi for new traces is cached on the EpisodeTrace at add-time so we
+        # don't recompute counterfactual rollouts on every inner mini-batch sample
+        annotated_new = self._annotate_with_phi(new_traces)
+        for t in annotated_new:
             self.replay_buffer.add(t)
 
-        # report the last rollout score in metrics so the loop still sees it
-        last_score = new_traces[-1].final_score if new_traces else None
-        metrics: dict = {"rollout_score": last_score, "n_new_traces": len(new_traces)}
+        metrics: dict = {
+            "rollout_score": annotated_new[-1].final_score if annotated_new else None,
+            "n_new_traces": len(annotated_new),
+        }
         if len(self.replay_buffer) < self.batch_size:
             metrics["skipped"] = True
             return metrics
 
-        traces = self.replay_buffer.sample(self.batch_size)
-        if self.shapley_target_builder is None:
-            annotated = traces
-        else:
-            with self.logger.task(f'shapley phi (n_traces={len(traces)})'):
-                annotated = [t.with_phi(self.shapley_target_builder.build(t)) for t in traces]
+        if self.wm_epochs_per_round > 0:
+            metrics["world_model"] = self._run_phase(
+                "WM", self.wm_epochs_per_round, self._wm_step,
+            )
 
-        with self.logger.task('encode latent'):
-            batch = self.trace_replayer.encode(annotated)
+        if self.ac_epochs_per_round > 0:
+            metrics["actor_critic"] = self._run_phase(
+                "AC", self.ac_epochs_per_round, self._ac_step,
+            )
 
-        with self.logger.task('WM train'):
-            metrics["world_model"] = self.world_model_trainer.train_step(batch)
-
-        with self.logger.task('AC train (imagination)'):
-            metrics["actor_critic"] = self.actor_critic_trainer.train_step(batch)
-
-        if self.llm_trace_trainer is not None:
-            n_micro = sum(len(t.steps) for t in batch.traces)
-            with self.logger.task(f'LLM train (n_micro={n_micro})'):
-                metrics["llm"] = self.llm_trace_trainer.train_step(
-                    traces=batch.traces, latent_traces=batch.latent_traces,
-                )
+        if self.llm_epochs_per_round > 0 and self.llm_trace_trainer is not None:
+            metrics["llm"] = self._run_phase(
+                "LLM", self.llm_epochs_per_round, self._llm_step,
+            )
 
         return metrics
+
+    def _annotate_with_phi(self, traces: list) -> list:
+        if not traces or self.shapley_target_builder is None:
+            return list(traces)
+
+        with self.logger.task(f'shapley phi (n_new={len(traces)})'):
+            return [t.with_phi(self.shapley_target_builder.build(t)) for t in traces]
+
+    def _run_phase(self, name: str, n_epochs: int, step_fn) -> dict:
+        n_per_epoch = len(self.replay_buffer) // self.batch_size
+        if n_per_epoch < 1:
+            return {"skipped": True, "n_epochs": 0, "n_updates": 0}
+
+        total = n_epochs * n_per_epoch
+        accum: list = []
+        with self.logger.task(f'{name} train (epochs={n_epochs}x{n_per_epoch})') as outer:
+            update_i = 0
+            for _ in range(n_epochs):
+                for raw_batch in self.replay_buffer.iter_epoch(self.batch_size):
+                    batch = self.trace_replayer.encode(raw_batch)
+                    accum.append(step_fn(batch))
+                    update_i += 1
+                    tick = max(1, total // 10)
+                    if update_i % tick == 0 or update_i == total:
+                        outer.progress(update_i, total)
+
+        out = _aggregate_phase_metrics(accum)
+        out["n_epochs"] = n_epochs
+        return out
+
+    def _wm_step(self, batch):
+        return self.world_model_trainer.train_step(batch)
+
+    def _ac_step(self, batch):
+        return self.actor_critic_trainer.train_step(batch)
+
+    def _llm_step(self, batch):
+        return self.llm_trace_trainer.train_step(
+            traces=batch.traces, latent_traces=batch.latent_traces,
+        )
+
+
+def _aggregate_phase_metrics(per_step: list) -> dict:
+    if not per_step:
+        return {"skipped": True, "n_updates": 0}
+
+    keys: set = set()
+    for m in per_step:
+        if isinstance(m, dict):
+            keys.update(m.keys())
+
+    out: dict = {"n_updates": len(per_step)}
+    for k in keys:
+        vals = [m.get(k) for m in per_step
+                if isinstance(m, dict) and isinstance(m.get(k), (int, float))]
+        if vals:
+            out[k] = sum(vals) / len(vals)
+
+    return out

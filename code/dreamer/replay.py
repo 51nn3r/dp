@@ -34,6 +34,20 @@ class ReplayBuffer:
 
         return self._rng.sample(list(self._buffer), batch_size)
 
+    def iter_epoch(self, batch_size: int):
+        # one shuffled pass; drops the partial last batch so every batch is full
+        if batch_size < 1:
+            raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+
+        items = list(self._buffer)
+        if len(items) < batch_size:
+            return
+
+        self._rng.shuffle(items)
+        n_full = len(items) // batch_size
+        for i in range(n_full):
+            yield items[i * batch_size:(i + 1) * batch_size]
+
     def __len__(self) -> int:
         return len(self._buffer)
 
