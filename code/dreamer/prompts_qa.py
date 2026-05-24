@@ -1,12 +1,3 @@
-"""Free-scratchpad QA prompt builders.
-
-Mirror of `prompts.py` (Planner / Actor / Result) but worded for open-ended
-QA: each slot may hold a sub-question, a fact, a partial conclusion, or the
-final answer — the LLM decides. We tell the model that the *highest-numbered*
-slot is the canonical final-answer slot, because `DreamerRolloutRunner._extract_answer`
-takes the highest non-empty slot when scoring.
-"""
-
 from dreamer.env import State
 
 
@@ -25,9 +16,8 @@ class QAPlannerPromptBuilder:
             "You are solving a tricky question by thinking step by step "
             f"into a scratchpad of {n} slots.\n"
             "Each slot may hold any intermediate thought: a sub-question, a fact, "
-            "a partial conclusion, or the final answer when you are ready.\n"
+            "or a partial conclusion.\n"
             "Describe what to write next in one short sentence.\n"
-            f"When you commit to the final answer, that note must go into slot [{n - 1}].\n"
             "\n"
             f"Question: {state.query}\n"
             f"Steps left: {steps_left}\n"
@@ -46,9 +36,7 @@ class QAActorPromptBuilder:
         steps_left = self.max_steps - state.step_idx
         return (
             f"You are solving a tricky question with a scratchpad of {n} slots.\n"
-            f"Pick the slot to write the next note into. By convention slot [{n - 1}] "
-            "is reserved for the final answer — use it when (and only when) the next note is the final commit.\n"
-            f"Reply with a single integer in [0, {n}).\n"
+            f"Pick the slot to write the next note into. Reply with a single integer in [0, {n}).\n"
             "\n"
             f"Question: {state.query}\n"
             f"Steps left: {steps_left}\n"
@@ -65,16 +53,9 @@ class QAResultPromptBuilder:
 
     def build(self, state: State, plan_text: str, selected_cell_idx: int) -> str:
         steps_left = self.max_steps - state.step_idx
-        n = len(state.cells)
-        is_answer_slot = selected_cell_idx == n - 1
-        slot_role = (
-            "This is the final-answer slot — write the full answer to the original question here."
-            if is_answer_slot else
-            "Write the intermediate note described below. Keep it short."
-        )
         return (
             "You are solving a tricky question by thinking step by step into a scratchpad.\n"
-            f"{slot_role}\n"
+            "Write the intermediate note described below. Keep it short — one phrase or sentence.\n"
             "\n"
             f"Question: {state.query}\n"
             f"Steps left: {steps_left}\n"
@@ -83,4 +64,18 @@ class QAResultPromptBuilder:
             f"Next note: {plan_text}\n"
             f"Writing into slot [{selected_cell_idx}].\n"
             "Content:"
+        )
+
+
+class QACommitPromptBuilder:
+    def build(self, state: State) -> str:
+        return (
+            "You are answering a tricky question. The scratchpad below holds your intermediate notes.\n"
+            "Reply with the final answer in a single concise sentence (about 10 to 20 words).\n"
+            "No preamble, no meta-commentary, just the answer.\n"
+            "\n"
+            f"Question: {state.query}\n"
+            "Scratchpad:\n"
+            f"{_format_slots(state.cells)}\n"
+            "Final answer:"
         )

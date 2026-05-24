@@ -24,7 +24,7 @@ from dreamer.imagination import ImaginationRunner
 from dreamer.latent.factory import LatentSpaceFactory
 from dreamer.model_factory import DreamerModelFactory
 from dreamer.objectives import DreamerLosses, LossWeights
-from dreamer.prompts import PlannerPromptBuilder, ResultPromptBuilder
+from dreamer.prompts import CommitPromptBuilder, PlannerPromptBuilder, ResultPromptBuilder
 from dreamer.real_shapley_targets import RealCounterfactualShapleyTargetBuilder
 from dreamer.replay import ReplayBuffer, TraceReplayer
 from dreamer.rollout import DreamerRolloutRunner
@@ -105,24 +105,29 @@ def main() -> None:
     scorer = ArithmeticScorer()
     planner_pb = PlannerPromptBuilder()
     result_pb = ResultPromptBuilder()
+    commit_pb = CommitPromptBuilder()
 
     env = Env(n_cells=2, max_steps=2)
     rollout = DreamerRolloutRunner(
         env=env,
         planner_qa_model=planner,
         result_qa_model=result,
+        commit_qa_model=result,
         cell_selector=selector,
         planner_prompt_builder=planner_pb,
         result_prompt_builder=result_pb,
+        commit_prompt_builder=commit_pb,
         scorer=scorer,
     )
     executor = SequentialActionScenarioExecutor(
         env=env,
         planner_qa_model=planner,
         result_qa_model=result,
+        commit_qa_model=result,
         cell_selector=selector,
         planner_prompt_builder=planner_pb,
         result_prompt_builder=result_pb,
+        commit_prompt_builder=commit_pb,
         scorer=scorer,
     )
     computor = ExactShapleyComputor()

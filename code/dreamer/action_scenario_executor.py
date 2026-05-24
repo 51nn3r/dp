@@ -19,18 +19,22 @@ class SequentialActionScenarioExecutor:
         env: Env,
         planner_qa_model: QAModel,
         result_qa_model: QAModel,
+        commit_qa_model: QAModel,
         cell_selector: CellSelector,
         planner_prompt_builder: PlannerPromptBuilder,
         result_prompt_builder: ResultPromptBuilder,
+        commit_prompt_builder,
         scorer: Scorer,
         logger: CLILogger | None = None,
     ):
         self.env = env
         self.planner_qa_model = planner_qa_model
         self.result_qa_model = result_qa_model
+        self.commit_qa_model = commit_qa_model
         self.cell_selector = cell_selector
         self.planner_prompt_builder = planner_prompt_builder
         self.result_prompt_builder = result_prompt_builder
+        self.commit_prompt_builder = commit_prompt_builder
         self.scorer = scorer
         self.logger = logger or CLILogger(enabled=False)
 
@@ -166,20 +170,15 @@ class SequentialActionScenarioExecutor:
         final_state: State,
         partial: list[StepTrace],
     ) -> float:
-        # empty trace → ArithmeticScorer returns 0 (final_answer is None)
+        # always run commit on top of whatever scratchpad the scenario left behind
+        self.env.restore(final_state)
+        commit_text = self.commit_qa_model.answer(self.commit_prompt_builder.build(final_state))
+        committed = self.env.commit(commit_text)
         trace = EpisodeTrace(
             query=query,
             steps=partial,
-            final_state=final_state,
-            final_answer=self._extract_answer(final_state),
+            final_state=committed,
+            final_answer=commit_text,
         )
 
         return self.scorer.score_trace(trace)
-
-    @staticmethod
-    def _extract_answer(state: State) -> str | None:
-        for cell in reversed(state.cells):
-            if cell.strip():
-                return cell
-
-        return None

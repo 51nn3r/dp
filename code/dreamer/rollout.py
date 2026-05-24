@@ -1,7 +1,7 @@
 import dataclasses
 
 from dreamer.actor import CellSelector
-from dreamer.env import Env, State
+from dreamer.env import Env
 from dreamer.prompts import PlannerPromptBuilder, ResultPromptBuilder
 from dreamer.scoring import Scorer
 from dreamer.traces import EpisodeTrace, StepTrace
@@ -14,17 +14,21 @@ class DreamerRolloutRunner:
         env: Env,
         planner_qa_model: QAModel,
         result_qa_model: QAModel,
+        commit_qa_model: QAModel,
         cell_selector: CellSelector,
         planner_prompt_builder: PlannerPromptBuilder,
         result_prompt_builder: ResultPromptBuilder,
+        commit_prompt_builder,
         scorer: Scorer,
     ):
         self.env = env
         self.planner_qa_model = planner_qa_model
         self.result_qa_model = result_qa_model
+        self.commit_qa_model = commit_qa_model
         self.cell_selector = cell_selector
         self.planner_prompt_builder = planner_prompt_builder
         self.result_prompt_builder = result_prompt_builder
+        self.commit_prompt_builder = commit_prompt_builder
         self.scorer = scorer
 
     def run(self, query: str) -> EpisodeTrace:
@@ -38,7 +42,6 @@ class DreamerRolloutRunner:
                 self.result_prompt_builder.build(state, plan_text, decision.cell_idx)
             )
             next_state = self.env.step(decision.cell_idx, result_text)
-
             steps.append(StepTrace(
                 prev_state=state,
                 plan_text=plan_text,
@@ -50,38 +53,14 @@ class DreamerRolloutRunner:
             ))
             state = next_state
 
-            # early stop: scorer already returns 1.0 → no point spending more LLM calls
-            if self._is_solved(query, steps, state):
-                break
-
+        # commit: always one extra LLM call after thinking, even if scratchpad is empty
+        commit_text = self.commit_qa_model.answer(self.commit_prompt_builder.build(state))
+        final_state = self.env.commit(commit_text)
         trace = EpisodeTrace(
             query=query,
             steps=steps,
-            final_state=state,
-            final_answer=self._extract_answer(state),
+            final_state=final_state,
+            final_answer=commit_text,
         )
 
         return dataclasses.replace(trace, final_score=self.scorer.score_trace(trace))
-
-    @staticmethod
-    def _extract_answer(state: State) -> str | None:
-        for cell in reversed(state.cells):
-            if cell.strip():
-                return cell
-
-        return None
-
-    def _is_solved(
-        self,
-        query: str,
-        steps: list[StepTrace],
-        state: State,
-    ) -> bool:
-        interim = EpisodeTrace(
-            query=query,
-            steps=steps,
-            final_state=state,
-            final_answer=self._extract_answer(state),
-        )
-
-        return self.scorer.score_trace(interim) == 1.0

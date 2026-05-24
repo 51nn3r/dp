@@ -26,18 +26,22 @@ class BatchedActionScenarioExecutor:
         env: Env,
         planner_qa_model: LocalQAModel,
         result_qa_model: LocalQAModel,
+        commit_qa_model: LocalQAModel,
         cell_selector: CellSelector,
         planner_prompt_builder: PlannerPromptBuilder,
         result_prompt_builder: ResultPromptBuilder,
+        commit_prompt_builder,
         scorer: Scorer,
         logger: CLILogger | None = None,
     ):
         self.env = env
         self.planner_qa_model = planner_qa_model
         self.result_qa_model = result_qa_model
+        self.commit_qa_model = commit_qa_model
         self.cell_selector = cell_selector
         self.planner_prompt_builder = planner_prompt_builder
         self.result_prompt_builder = result_prompt_builder
+        self.commit_prompt_builder = commit_prompt_builder
         self.scorer = scorer
         self.logger = logger or CLILogger(enabled=False)
 
@@ -111,33 +115,22 @@ class BatchedActionScenarioExecutor:
                     msg=f'active={len(active)} batch_calls=3',
                 )
 
+        # batched commit phase — one LLM call per scenario, all batched together
+        commit_prompts = [self.commit_prompt_builder.build(s) for s in states]
+        commit_texts = self.commit_qa_model.batch_answer(commit_prompts)
         scores: dict[str, float] = {}
         for i, scenario in enumerate(scenarios):
-            scores[scenario.scenario_id] = self._score(query, states[i], traces[i])
+            self.env.restore(states[i])
+            committed = self.env.commit(commit_texts[i])
+            trace = EpisodeTrace(
+                query=query,
+                steps=traces[i],
+                final_state=committed,
+                final_answer=commit_texts[i],
+            )
+            scores[scenario.scenario_id] = self.scorer.score_trace(trace)
 
         return scores
-
-    def _score(
-        self,
-        query: str,
-        final_state: State,
-        partial: list[StepTrace],
-    ) -> float:
-        trace = EpisodeTrace(
-            query=query,
-            steps=partial,
-            final_state=final_state,
-            final_answer=self._extract_answer(final_state),
-        )
-        return self.scorer.score_trace(trace)
-
-    @staticmethod
-    def _extract_answer(state: State) -> str | None:
-        for cell in reversed(state.cells):
-            if cell.strip():
-                return cell
-
-        return None
 
     @staticmethod
     def _validate_masks(scenario: ActionScenario) -> None:

@@ -17,7 +17,7 @@ from dreamer.action_scenario_executor import (  # noqa: E402
 )
 from dreamer.actor import ActorDecision, CellSelector
 from dreamer.env import Env, State
-from dreamer.prompts import PlannerPromptBuilder, ResultPromptBuilder
+from dreamer.prompts import CommitPromptBuilder, PlannerPromptBuilder, ResultPromptBuilder
 from dreamer.scoring import ArithmeticScorer
 from shapley import ExactShapleyComputor
 from shapley.types import ActionScenario
@@ -79,9 +79,11 @@ def build_executor():
         env=env,
         planner_qa_model=planner,
         result_qa_model=result,
+        commit_qa_model=result,
         cell_selector=selector,
         planner_prompt_builder=PlannerPromptBuilder(),
         result_prompt_builder=ResultPromptBuilder(),
+        commit_prompt_builder=CommitPromptBuilder(),
         scorer=ArithmeticScorer(),
     )
 

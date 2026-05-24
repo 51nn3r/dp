@@ -8,6 +8,7 @@ class State:
     cells: tuple[str, ...]
     step_idx: int
     done: bool
+    final_answer: str | None = None
 
     def replace(self, **changes) -> "State":
         return dataclasses.replace(self, **changes)
@@ -22,6 +23,7 @@ class Env:
             raise ValueError(f"max_steps must be >= 1, got {max_steps}")
 
         self.n_cells = n_cells
+        # max_steps counts thinking steps only; commit always runs after
         self.max_steps = max_steps
         self._state: State | None = None
 
@@ -38,6 +40,7 @@ class Env:
             cells=("",) * self.n_cells,
             step_idx=0,
             done=False,
+            final_answer=None,
         )
 
         return self._state
@@ -54,11 +57,21 @@ class Env:
 
         new_cells = self._state.cells[:cell_idx] + (content,) + self._state.cells[cell_idx + 1:]
         new_step_idx = self._state.step_idx + 1
+        # done flips to True after the last thinking step — commit must follow
         self._state = self._state.replace(
             cells=new_cells,
             step_idx=new_step_idx,
             done=new_step_idx >= self.max_steps,
         )
+
+        return self._state
+
+    def commit(self, answer: str) -> State:
+        if self._state is None:
+            raise RuntimeError("env not initialized: call reset() first")
+
+        # commit records the final answer; idempotent if state already done
+        self._state = self._state.replace(final_answer=answer, done=True)
 
         return self._state
 

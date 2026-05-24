@@ -9,50 +9,30 @@ from dreamer.traces import EpisodeTrace, StepTrace
 from nn.providers.local.local_qa_model import LocalQAModel
 
 
-def _extract_answer(state: State) -> str | None:
-    for cell in reversed(state.cells):
-        if cell.strip():
-            return cell
-
-    return None
-
-
-def _is_solved(
-    scorer: Scorer,
-    query: str,
-    steps: list[StepTrace],
-    state: State,
-) -> bool:
-    interim = EpisodeTrace(
-        query=query,
-        steps=steps,
-        final_state=state,
-        final_answer=_extract_answer(state),
-    )
-
-    return scorer.score_trace(interim) == 1.0
-
-
 class BatchedDreamerRolloutRunner:
-    """Parallel rollouts: N queries, batched LLM calls per phase."""
+    """Parallel rollouts: N queries, batched LLM calls per phase + one batched commit at the end."""
 
     def __init__(
         self,
         env: Env,
         planner_qa_model: LocalQAModel,
         result_qa_model: LocalQAModel,
+        commit_qa_model: LocalQAModel,
         cell_selector: CellSelector,
         planner_prompt_builder: PlannerPromptBuilder,
         result_prompt_builder: ResultPromptBuilder,
+        commit_prompt_builder,
         scorer: Scorer,
         logger: CLILogger | None = None,
     ):
         self.env = env
         self.planner_qa_model = planner_qa_model
         self.result_qa_model = result_qa_model
+        self.commit_qa_model = commit_qa_model
         self.cell_selector = cell_selector
         self.planner_prompt_builder = planner_prompt_builder
         self.result_prompt_builder = result_prompt_builder
+        self.commit_prompt_builder = commit_prompt_builder
         self.scorer = scorer
         self.logger = logger or CLILogger(enabled=False)
 
@@ -75,18 +55,14 @@ class BatchedDreamerRolloutRunner:
                     break
 
                 cur_states = [states[i] for i in active]
-                # planner: batched generate for all active rollouts
                 planner_prompts = [self.planner_prompt_builder.build(s) for s in cur_states]
                 plan_texts = self.planner_qa_model.batch_answer(planner_prompts)
-                # cell selector: batched if available
                 decisions = self.cell_selector.batch_choose_cell(cur_states, plan_texts)
-                # result: batched generate
                 result_prompts = [
                     self.result_prompt_builder.build(s, p, d.cell_idx)
                     for s, p, d in zip(cur_states, plan_texts, decisions)
                 ]
                 result_texts = self.result_qa_model.batch_answer(result_prompts)
-                # env step per active rollout (Env is single-state → restore/step)
                 for k, i in enumerate(active):
                     self.env.restore(states[i])
                     next_state = self.env.step(decisions[k].cell_idx, result_texts[k])
@@ -100,12 +76,16 @@ class BatchedDreamerRolloutRunner:
                         next_state=next_state,
                     ))
                     states[i] = next_state
-                    # early stop: mark this rollout done if the answer is already correct
-                    if _is_solved(self.scorer, queries[i], traces[i], states[i]):
-                        states[i] = dataclasses.replace(states[i], done=True)
 
                 tick += 1
                 task.progress(tick, tick, msg=f'active={len(active)}')
+
+            # batched commit phase — one LLM call per rollout, all batched together
+            commit_prompts = [self.commit_prompt_builder.build(s) for s in states]
+            commit_texts = self.commit_qa_model.batch_answer(commit_prompts)
+            for i in range(n):
+                self.env.restore(states[i])
+                states[i] = self.env.commit(commit_texts[i])
 
         results: list[EpisodeTrace] = []
         for i, query in enumerate(queries):
@@ -113,7 +93,7 @@ class BatchedDreamerRolloutRunner:
                 query=query,
                 steps=traces[i],
                 final_state=states[i],
-                final_answer=_extract_answer(states[i]),
+                final_answer=commit_texts[i],
             )
             trace = dataclasses.replace(trace, final_score=self.scorer.score_trace(trace))
             results.append(trace)

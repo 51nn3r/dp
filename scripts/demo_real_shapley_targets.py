@@ -17,7 +17,7 @@ from dreamer.action_scenario_executor import (  # noqa: E402
 )
 from dreamer.actor import ActorDecision, CellSelector
 from dreamer.env import Env, State
-from dreamer.prompts import PlannerPromptBuilder, ResultPromptBuilder
+from dreamer.prompts import CommitPromptBuilder, PlannerPromptBuilder, ResultPromptBuilder
 from dreamer.real_shapley_targets import (  # noqa: E402
     RealCounterfactualShapleyTargetBuilder,
 )
@@ -72,22 +72,27 @@ def build_pipeline(max_steps: int):
     scorer = ArithmeticScorer()
     planner_pb = PlannerPromptBuilder()
     result_pb = ResultPromptBuilder()
+    commit_pb = CommitPromptBuilder()
     rollout = DreamerRolloutRunner(
         env=env,
         planner_qa_model=planner,
         result_qa_model=result,
+        commit_qa_model=result,
         cell_selector=selector,
         planner_prompt_builder=planner_pb,
         result_prompt_builder=result_pb,
+        commit_prompt_builder=commit_pb,
         scorer=scorer,
     )
     executor = SequentialActionScenarioExecutor(
         env=env,
         planner_qa_model=planner,
         result_qa_model=result,
+        commit_qa_model=result,
         cell_selector=selector,
         planner_prompt_builder=planner_pb,
         result_prompt_builder=result_pb,
+        commit_prompt_builder=commit_pb,
         scorer=scorer,
     )
 

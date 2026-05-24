@@ -83,36 +83,38 @@ class AbstractShapleyComputor(ABC):
             outer_id_for_mask[outer_mask] = sid
             all_scenarios.append(self._make_scenario(steps_tuple, enabled, sid))
 
-        # inner scenarios via wrappee — one sub-problem per multi-element block
+        # two backgrounds per block: others-off + others-on (exact for k=2)
         inner_meta_per_block: dict[int, dict] = {}
         if self._wrappee is not None:
             for j, block in enumerate(groups):
                 if len(block) < 2:
                     continue
 
-                # background = all steps from other blocks (kept enabled)
-                background: set[int] = set()
+                background_on: set[int] = set()
                 for k, other_block in enumerate(groups):
                     if k != j:
-                        background.update(other_block)
+                        background_on.update(other_block)
 
                 wrappee_scenarios = self._wrappee.create_scenarios(list(block))
-                # map wrappee's local scenario_id -> lifted scenario_id at our level
-                id_map: dict[str, str] = {}
-                for ws in wrappee_scenarios:
-                    block_enabled = {
-                        s.step_idx for s in ws.steps if s.mask.is_all_enabled
-                    }
-                    lifted_enabled = block_enabled | background
-                    lifted_sid = self._scenario_id(lifted_enabled)
-                    id_map[ws.scenario_id] = lifted_sid
-                    all_scenarios.append(
-                        self._make_scenario(steps_tuple, lifted_enabled, lifted_sid)
-                    )
+                id_maps: list[dict[str, str]] = []
+                for background in (set(), background_on):
+                    id_map: dict[str, str] = {}
+                    for ws in wrappee_scenarios:
+                        block_enabled = {
+                            s.step_idx for s in ws.steps if s.mask.is_all_enabled
+                        }
+                        lifted_enabled = block_enabled | background
+                        lifted_sid = self._scenario_id(lifted_enabled)
+                        id_map[ws.scenario_id] = lifted_sid
+                        all_scenarios.append(
+                            self._make_scenario(steps_tuple, lifted_enabled, lifted_sid)
+                        )
+
+                    id_maps.append(id_map)
 
                 inner_meta_per_block[j] = {
                     "block": tuple(block),
-                    "id_map": id_map,
+                    "id_maps": id_maps,
                 }
 
         # remember the structure for compute_shapley
@@ -186,26 +188,21 @@ class AbstractShapleyComputor(ABC):
 
                 continue
 
-            # ask wrappee for inner phi using lifted scenario values
-            id_map: dict = meta["id_map"]
-            wrappee_values = {
-                ws_id: float(scenario_values[lifted_id])
-                for ws_id, lifted_id in id_map.items()
-            }
-            phi_inner = self._wrappee.compute_shapley(list(block), wrappee_values)
-            sum_inner = float(phi_inner.sum().item())
-            # zero inner sum → fall back to uniform split (efficiency stays)
-            if abs(sum_inner) < 1e-12:
-                share = phi_block[j] / len(block)
-                for s in block:
-                    phi[idx_of[s]] = share
+            # average wrappee phi across both backgrounds — efficiency holds by linearity
+            id_maps: list[dict] = meta["id_maps"]
+            accumulated = torch.zeros(len(block), dtype=dtype)
+            for id_map in id_maps:
+                wrappee_values = {
+                    ws_id: float(scenario_values[lifted_id])
+                    for ws_id, lifted_id in id_map.items()
+                }
+                accumulated = accumulated + self._wrappee.compute_shapley(
+                    list(block), wrappee_values,
+                )
 
-                continue
-
-            # scale inner phi so that the block sum matches phi_block
-            scale = phi_block[j] / sum_inner
+            averaged = accumulated / len(id_maps)
             for local_idx, s in enumerate(block):
-                phi[idx_of[s]] = float(phi_inner[local_idx]) * scale
+                phi[idx_of[s]] = float(averaged[local_idx])
 
         return phi
 

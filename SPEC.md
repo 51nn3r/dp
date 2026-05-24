@@ -2,22 +2,25 @@
 
 ## 0. Статус
 
-Документ фиксирует архитектуру проекта на 2026-05-24 (после fitted-iteration переписки и NLP-QA трека). Заменяет старую спецификацию из чата и устаревший `ARCHITECTURE.md`.
+Документ фиксирует архитектуру проекта на 2026-05-24 после большого рефакторинга (commit-step, 2-вариант Hierarchical, phi penalty).
 
 Ключевые принципы:
 1. Shapley — отдельный top-level модуль (`code/shapley/`), не часть Dreamer.
 2. Shapley не запускает модели, среду и scorer — только генерирует сценарии и считает значения по словарю результатов.
-3. Counterfactual rollouts исполняет Dreamer-side executor через реальные вызовы LLM и копию среды.
-4. Основной потребитель Shapley — RewardModel внутри WorldModel.
+3. Counterfactual rollouts исполняет Dreamer-side executor через реальные вызовы LLM и копию среды. Каждый сценарий заканчивается обязательным **commit-шагом** (отдельный LLM-вызов, формирующий финальный ответ).
+4. Основной потребитель Shapley — RewardModel внутри WorldModel. Shapley считается **только над thinking-шагами**; commit вынесен за скобки.
 5. OMI критик — классический value/Q critic Dreamer'а, target = discounted return.
-6. **Действие агента — только `cell_idx` (категориальный)**. Plan и result генерируются LLM, которая концептуально является **обучаемой частью среды**. Actor имеет одну голову — `cell_head`. В коде поддерживаются два варианта actor'а: нейронный (`Actor`, обучается через REINFORCE) и LLM-based (`LLMCellActor`, выбирает cell через текстовый prompt — используется как rollout-side selector в conference experiment'е).
+6. **Действие агента — только `cell_idx` (категориальный)**. Plan и result генерируются LLM, которая концептуально является **обучаемой частью среды**. Actor имеет одну голову — `cell_head`. В коде поддерживаются два варианта actor'а: нейронный (`Actor`) и LLM-based (`LLMCellActor`).
 7. Actor обучается в latent imagination через WM, без вызовов реальной среды. В imagination варьируется только `cell_idx`; plan/result latent берутся из реального trace (frozen).
 8. LLM учится отдельно на real trace через CE + OMI signal (frozen OMI, differentiable forward).
-9. WorldModel — Transformer-based (без RNN), state = `cat([h_t, z_t])`, где `h_t` — memory tokens, `z_t` — observation-anchored латент. Training через teacher forcing. **Важно:** в текущей реализации `h_t` сбрасывается к learnable `initial_memory_tokens` на каждом шаге `encode_state` (см. § 1.7); memory как persistent state между шагами трейса при обучении не переносится.
-10. LatentSpace re-encode'ит trace каждый training step (latent_space параметры тоже обучаются, кэшировать нельзя).
-11. **Fitted iteration** (с 2026-05-24): рантайм `DreamerTrainer.train_round` — за раунд собирается `rollouts_per_tick` свежих trace'ов, аннотируется phi один раз, далее WM/AC/LLM фазы крутят честные эпохи по replay буферу (`*_epochs_per_round` параметр). Заменило старую per-tick mini-batch схему. См. § 1.13.
-12. Component-level credit, MC/Hierarchical Shapley, stochastic categorical latents — расширения, не MVP. MC и Hierarchical Computor'ы уже реализованы (§ 1.6).
-13. **NLP-QA трек** (с 2026-05-24): параллельный к arithmetic пайплайн для open-ended QA задач — TruthfulQA loader, F1+EM scorer, free-scratchpad prompts, отдельный no-Dreamer LLM-only baseline. См. § 1.17.
+9. WorldModel — Transformer-based (без RNN), state = `cat([h_t, z_t])`. `h_t` сбрасывается к learnable `initial_memory_tokens` на каждом `encode_state` (см. § 1.7).
+10. LatentSpace re-encode'ит trace каждый training step (параметры обучаются, кэшировать нельзя).
+11. **Fitted iteration** (с 2026-05-24): `DreamerTrainer.train_round` — за раунд clear replay → собирается `rollouts_per_tick` свежих trace'ов → phi считается один раз → WM/AC/LLM фазы крутят `*_epochs_per_round` честных эпох. См. § 1.13.
+12. **Commit-step (с 2026-05-24)**: после T thinking-шагов всегда вызывается LLM с `CommitPromptBuilder` → возвращает финальный ответ → `Env.commit(text)` записывает в `State.final_answer`. Scorer читает `trace.final_answer` напрямую, `_extract_answer` удалён. Commit терминален в WM (OMI bootstrap'ит).
+13. **Hierarchical Шепли 2-вариант (с 2026-05-24)**: inner-phi для каждого блока считается с двумя backgrounds (others-on + others-off) и усредняется. Efficiency сохраняется для k=2 без scale-heuristic. См. § 1.6.
+14. **Phi penalty (с 2026-05-24)**: `phi_eff[t] = phi[t] - PHI_PENALTY_COEF · max(scores) / log(T+1)` применяется в `RealCounterfactualShapleyTargetBuilder.build()`. Константы — `code/settings.py`.
+15. Component-level credit, stochastic categorical latents — расширения, не MVP.
+16. **NLP-QA трек** (с 2026-05-24): TruthfulQA loader, F1+EM scorer, free-scratchpad prompts, no-Dreamer LLM-only baseline. См. § 1.17.
 
 ---
 
@@ -174,11 +177,11 @@ mc = MonteCarloShapleyComputor(MonteCarloConfig(
 ```
 
 Семантика:
-- `ExactShapleyComputor._build_scenarios(steps)` — все `2^|steps|` coalitions; `compute_shapley` — формула § 1.5.
-- `MonteCarloShapleyComputor._build_scenarios(steps)` — k случайных перестановок; `compute_shapley` усредняет marginal contributions.
-- `HierarchicalShapleyComputor._build_scenarios(steps)` — разбивка на `groups_per_level` непересекающихся блоков; для каждого блока вызывается wrappee; на верхнем уровне phi блока распределяется через свойство эффективности на phi игроков внутри блока.
+- `ExactShapleyComputor._partition(steps)` — каждый шаг отдельным блоком; outer Шепли сводится к классическому exact.
+- `MonteCarloShapleyComputor._partition(steps)` — k случайных перестановок-блоков; `compute_shapley` усредняет.
+- `HierarchicalShapleyComputor._partition(steps)` — разбивка на `groups_per_level` непересекающихся блоков (contiguous chunks). Inner phi считается **двумя проходами wrappee**: один с другими блоками включёнными (`background_on`), второй с выключенными (`background_off = ∅`). Финальный `phi[step] = ½ (phi_inner_on[step] + phi_inner_off[step])`. Для k=2 это математически точно сохраняет efficiency без scale-нормировки. Для k>2 — корректная апроксимация без вырождений.
 
-MVP: только `ExactShapleyComputor`, `T ≤ 4` → 16 coalitions. MC и Hierarchical — расширения (Фаза 8).
+Старая scale-нормировка (`scale = phi_block / sum_inner`) удалена 2026-05-24 — она взрывалась при `sum_inner ≈ 0` (convergent overwrite кейсы).
 
 ### 1.7. Латентное пространство
 
@@ -382,33 +385,32 @@ L_LLM       = ce_weight · CE - omi_weight · omi_score
 
 ```python
 s_0 = env.reset(query)
-trace = EpisodeTrace(query)
-for t in 0..MAX_STEPS-1:
+trace_steps = []
+for t in 0..MAX_STEPS-1:                              # MAX_STEPS = thinking steps only
     plan_text_t    = planner_LLM(planner_prompt(s_t))
-    cell_idx_t     = cell_selector.choose_cell(s_t, plan_text_t)        # LLMCellActor or neural Actor
+    cell_idx_t     = cell_selector.choose_cell(s_t, plan_text_t)
     result_text_t  = result_LLM(result_prompt(s_t, plan_text_t, cell_idx_t))
     s_{t+1}        = env.step(cell_idx_t, result_text_t)
-    trace.append(StepTrace(plan_text_t, cell_idx_t, actor_logits, result_text_t, s_t, s_{t+1}))
-    if s_{t+1}.done: break
+    trace_steps.append(StepTrace(plan_text_t, cell_idx_t, actor_logits, result_text_t, s_t, s_{t+1}))
 
-    # early-stop: если scorer уже даёт 1.0 на промежуточном trace, не тратим LLM-вызовы дальше
-    if scorer.score_trace(interim_trace_with_extracted_answer) == 1.0:
-        break
-
-trace.final_answer = _extract_answer(s_T)              # последняя непустая cell (slot N-1 рекомендован)
-trace.final_score  = scorer.score_trace(trace)
-ReplayBuffer.add(trace)                                # phi считается при add (см. § 1.13)
+# commit phase — always one extra LLM call to produce the final answer
+commit_text = commit_LLM(commit_prompt(s_T))
+final_state = env.commit(commit_text)
+trace = EpisodeTrace(query, steps=trace_steps, final_state=final_state, final_answer=commit_text)
+trace.final_score = scorer.score_trace(trace)
+ReplayBuffer.add(trace.with_phi(...))                  # phi считается на thinking-шагах (§ 1.13)
 ```
 
 **Замечания о реализации:**
 - Латенты в rollout'е не вычисляются (не нужны для среды и LLM). Они появляются только когда `TraceReplayer.encode(trace)` вызывается внутри trainer'а.
-- `cell_selector` — это `CellSelector` interface (см. § 1.10); конкретно `LLMCellActor` в текущих notebook'ах.
-- `_extract_answer` берёт последний непустой `state.cells[i]` в обратном порядке slot'ов — поэтому prompt'ы намекают LLM писать финальный ответ в slot `[N-1]` (см. § 1.17 для QA).
-- Batched версия — `BatchedDreamerRolloutRunner.run_batch(queries)`, собирает B planner-промптов в один LLM-call, потом B result-промптов; см. § 1.14.
+- `cell_selector` — `CellSelector` interface (см. § 1.10), конкретно `LLMCellActor` в текущих notebook'ах.
+- `final_answer` приходит из commit-LLM, не из cells. `_extract_answer` удалён.
+- Early-stop удалён вместе с commit-step рефакторингом — теперь rollout всегда делает `MAX_STEPS + 1` LLM-вызовов (T thinking + 1 commit). Compute saving потенциально через OMI-based early-stop как будущее расширение.
+- Batched версия — `BatchedDreamerRolloutRunner.run_batch(queries)`: B planner-промптов одним batch-call'ом, потом B result, потом один батч-commit на всю пачку.
 
 ### 1.12. Shapley counterfactual прогон
 
-Trainer копирует среду и прогоняет сценарии с prefix cache.
+Trainer копирует среду и прогоняет сценарии с prefix cache. **Каждый сценарий заканчивается commit-шагом** (LLM-вызов с `CommitPromptBuilder` → `env.commit(text)`), даже empty scenario (∅) — там commit пишет ответ при пустом scratchpad. Это даёт корректный `V(∅) > 0`, если LLM умеет угадать ответ без подсказок.
 
 ```python
 def execute_scenarios(query, scenarios, planner_llm, result_llm, actor, env, scorer):
@@ -435,15 +437,15 @@ def execute_scenarios(query, scenarios, planner_llm, result_llm, actor, env, sco
 
 ### 1.13. Training step (fitted iteration, с 2026-05-24)
 
-Внешний цикл — раунды (`n_rounds`). Каждый раунд = (1) **чистим replay**, (2) собираем `rollouts_per_tick` свежих trace'ов и аннотируем phi, (3) WM / AC / LLM фазы крутят `*_epochs_per_round` честных эпох ровно по этим свежим trace'ам. Старые phi-аннотации из прошлых раундов выбрасываются.
+Внешний цикл — раунды (`n_rounds`). Каждый раунд = (1) **чистим replay**, (2) собираем `rollouts_per_tick` свежих trace'ов и аннотируем phi (с penalty, см. § 1.14b), (3) WM / AC / LLM фазы крутят `*_epochs_per_round` честных эпох ровно по этим свежим trace'ам. Старые phi-аннотации из прошлых раундов выбрасываются.
 
 ```python
 def DreamerTrainer.train_round(new_traces):
     # 1. clear replay → train on fresh only
     replay_buffer.clear()
     for trace in new_traces:
-        phi = shapley_target_builder.build(trace)                       # tensor[T]
-        replay_buffer.add(trace.with_phi(phi))
+        phi_eff = shapley_target_builder.build(trace)                   # уже с penalty
+        replay_buffer.add(trace.with_phi(phi_eff))
 
     if len(replay_buffer) < batch_size:
         return
@@ -518,6 +520,13 @@ clip_grad_norm_ + llm_opt.step()
 
 **Phi caching.** Phi новых traces считается один раз — в момент `_annotate_with_phi` при add в replay. Внутри одного раунда phi-аннотированный trace переиспользуется `*_epochs_per_round` раз (по умолчанию 2). На следующем раунде буфер чистится, и старые phi теряются.
 
+**Phi penalty (per-trace).** В `RealCounterfactualShapleyTargetBuilder.build()` после `compute_shapley` применяется штраф ко всем шагам:
+```
+penalty = PHI_PENALTY_COEF * max(scenario_scores) / log(T_think + PHI_PENALTY_LOG_OFFSET)
+phi_eff = phi - penalty
+```
+Константы в `code/settings.py` (`PHI_PENALTY_COEF=0.2`, `PHI_PENALTY_LOG_OFFSET=1`). `max(scores)` — лучший counterfactual-скор (∈ [0,1] для F1), даёт scale-invariant per-trace штраф. RM учится на `phi_eff` → бесполезные шаги (phi ≈ 0) получают отрицательную «цену», полезные (phi ≫ 0) — положительную. См. § 1.10 про эффект на actor.
+
 Среда участвует **только** в шаге 1 (Shapley scenarios при add) и в inference (real rollout перед раундом).
 
 ### 1.14. Батчи и gradient accumulation (реализовано)
@@ -587,11 +596,12 @@ V̂ = OMICritic_Transformer(omi_input).pool() → scalar
 **Scorer.** `QAF1Scorer(golds_by_query)` (`code/dreamer/scoring.py`) — HotpotQA-style normalization (lowercase, strip articles/punctuation, collapse whitespace) → token F1 — max'ится по списку aliases. EM (exact match после normalization) short-circuit'ит к `1.0`. Unknown query → `0.0` (rollouts на невиданных вопросах не получают спурьезной награды).
 
 **Prompts (free scratchpad).** `prompts_qa.py`:
-- `QAPlannerPromptBuilder`: «выбери что записать в следующий slot; это может быть sub-question, факт, частичный вывод, или финальный ответ»
-- `QAActorPromptBuilder`: «выбери slot для записи; по конвенции `[N-1]` зарезервирован под финальный ответ»
-- `QAResultPromptBuilder`: содержит роль slot'а — для `[N-1]` подсказка «это final-answer slot, пиши полный ответ», иначе «короткая промежуточная заметка»
+- `QAPlannerPromptBuilder`: «выбери что записать в следующий slot; это может быть sub-question, факт, частичный вывод»
+- `QAActorPromptBuilder`: «выбери slot для записи»
+- `QAResultPromptBuilder`: «напиши промежуточную заметку, коротко»
+- `QACommitPromptBuilder`: «прочитай scratchpad, выдай финальный ответ одним предложением (10-20 слов)»
 
-Конвенция «slot `[N-1]` = final-answer slot» нужна потому что `DreamerRolloutRunner._extract_answer` берёт последнюю непустую cell в reverse-order — без явной конвенции actor может никогда не «закоммитить» ответ в видимое место. Actor должен научиться выбирать `[N-1]` в момент готовности.
+С commit-step рефакторингом (2026-05-24) конвенция «slot `[N-1]` = final answer» удалена — commit формирует ответ напрямую, scratchpad нужен только как заметки для commit'а.
 
 **`llm_only` baseline.** Изолированная функция `run_llm_only_baseline(seed)` (в notebook'е), не использует ни Env, ни Dreamer:
 ```python
@@ -884,5 +894,12 @@ epochs_per_round_by_condition = {'vanilla': 2, 'shapley_hierarchical': 2}
 
 - ☐ Решить проблему mode collapse при vanilla (см. § 1.10): попробовать `llm_epochs_per_round=0`, асимметрию фаз (wm >> ac), warmup OMI.
 - ☐ Memory carry-over: либо починить `encode_state` чтобы `h` пропагировался через WM (как в RSSM), либо явно зафиксировать reset как design choice в § 1.7 (сейчас второе).
-- ☐ Per-round диагностика: histogram использования cell, output-quality агрегаты (длина / repetition / vocab diversity) — см. обсуждение логирования.
+- ☐ Per-round диагностика: histogram использования cell, output-quality агрегаты (длина / repetition / vocab diversity).
 - ☐ Алерт при `|llm.omi_score| < 1e-3` (индикатор «мёртвого critic'а»).
+
+### Фаза 11. Большой рефакторинг (R-series, 2026-05-24)
+
+- ✓ **R1**: Hierarchical 2-вариант inner (`computor.py`) — scale-heuristic удалена, efficiency держится для k=2.
+- ✓ **R3**: Phi penalty в `RealCounterfactualShapleyTargetBuilder` — константы `PHI_PENALTY_COEF=0.2`, `PHI_PENALTY_LOG_OFFSET=1` в `code/settings.py`.
+- ✓ **R2**: Commit-step как отдельное действие — `Env.commit(text)`, `State.final_answer`, `CommitPromptBuilder` / `QACommitPromptBuilder`, обновлены rollout/batched_rollout/executor/batched_executor. `_extract_answer` удалён. Notebook'и (conference + nlp_qa) обновлены.
+- ✓ **R4**: SPEC.md синхронизирована. Демо-скрипты (`demo_real_shapley_targets`, `demo_dreamer_trainer`, `demo_action_scenario_executor`, `manual_pipeline_check`) обновлены. Тесты прошли (193 passed, 4 skipped).

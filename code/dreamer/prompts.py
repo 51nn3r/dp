@@ -62,7 +62,6 @@ class ResultPromptBuilder:
         return (
             "You solve arithmetic step by step using a scratchpad.\n"
             "Compute the requested subexpression and reply with just the number.\n"
-            "If you already know the final answer for the whole problem, write that instead.\n"
             "\n"
             "Example.\n"
             "Problem: (2 + 3) * 4\n"
@@ -77,4 +76,17 @@ class ResultPromptBuilder:
             f"Next step: {plan_text}\n"
             f"Writing into slot [{selected_cell_idx}].\n"
             "Value:"
+        )
+
+
+class CommitPromptBuilder:
+    def build(self, state: State) -> str:
+        return (
+            "You solve arithmetic step by step. The scratchpad below holds your intermediate work.\n"
+            "Reply with just the final numeric answer to the problem.\n"
+            "\n"
+            f"Problem: {state.query}\n"
+            "Scratchpad:\n"
+            f"{_format_slots(state.cells)}\n"
+            "Final answer:"
         )

@@ -1,7 +1,10 @@
+import math
+
 import torch
 
 from dreamer.action_scenario_executor import SequentialActionScenarioExecutor
 from dreamer.traces import EpisodeTrace
+from settings import PHI_PENALTY_COEF, PHI_PENALTY_LOG_OFFSET
 from shapley.computor import AbstractShapleyComputor
 
 
@@ -22,17 +25,16 @@ class RealCounterfactualShapleyTargetBuilder:
 
     def build(self, trace: EpisodeTrace) -> torch.Tensor:
         steps = list(range(len(trace.steps)))
-        # empty trace → no players, phi is empty
         if not steps:
             return torch.zeros(0, dtype=self.computor._config.dtype)
 
-        # ask computor for scenarios (Exact / Hierarchical / MC, possibly nested)
         scenarios = self.computor.create_scenarios(steps)
-        # run each scenario on a fresh env copy with prefix caching
         scores = self.executor.execute(trace.query, scenarios)
-        # compute per-step phi from the executor's scores
         phi = self.computor.compute_shapley(steps, scores)
-        # release the cached scenario structure for the next trace
         self.computor.clear_cache()
 
-        return phi
+        # per-trace step penalty: subtract small constant from every phi
+        max_v = max(scores.values()) if scores else 0.0
+        penalty = PHI_PENALTY_COEF * max_v / math.log(len(steps) + PHI_PENALTY_LOG_OFFSET)
+
+        return phi - penalty
