@@ -2,7 +2,7 @@
 
 ## 0. Статус
 
-Документ фиксирует архитектуру проекта после согласований 2026-05-23. Заменяет старую спецификацию из чата и устаревший `ARCHITECTURE.md`.
+Документ фиксирует архитектуру проекта на 2026-05-24 (после fitted-iteration переписки и NLP-QA трека). Заменяет старую спецификацию из чата и устаревший `ARCHITECTURE.md`.
 
 Ключевые принципы:
 1. Shapley — отдельный top-level модуль (`code/shapley/`), не часть Dreamer.
@@ -10,12 +10,14 @@
 3. Counterfactual rollouts исполняет Dreamer-side executor через реальные вызовы LLM и копию среды.
 4. Основной потребитель Shapley — RewardModel внутри WorldModel.
 5. OMI критик — классический value/Q critic Dreamer'а, target = discounted return.
-6. **Действие агента — только `cell_idx` (категориальный)**. Plan и result генерируются LLM, которая концептуально является **обучаемой частью среды**. Actor имеет одну голову — `cell_head`.
+6. **Действие агента — только `cell_idx` (категориальный)**. Plan и result генерируются LLM, которая концептуально является **обучаемой частью среды**. Actor имеет одну голову — `cell_head`. В коде поддерживаются два варианта actor'а: нейронный (`Actor`, обучается через REINFORCE) и LLM-based (`LLMCellActor`, выбирает cell через текстовый prompt — используется как rollout-side selector в conference experiment'е).
 7. Actor обучается в latent imagination через WM, без вызовов реальной среды. В imagination варьируется только `cell_idx`; plan/result latent берутся из реального trace (frozen).
 8. LLM учится отдельно на real trace через CE + OMI signal (frozen OMI, differentiable forward).
-9. WorldModel — Transformer-based (без RNN), state = `cat([h_t, z_t])`, где `h_t` — memory tokens, `z_t` — observation-anchored латент. Training через teacher forcing.
+9. WorldModel — Transformer-based (без RNN), state = `cat([h_t, z_t])`, где `h_t` — memory tokens, `z_t` — observation-anchored латент. Training через teacher forcing. **Важно:** в текущей реализации `h_t` сбрасывается к learnable `initial_memory_tokens` на каждом шаге `encode_state` (см. § 1.7); memory как persistent state между шагами трейса при обучении не переносится.
 10. LatentSpace re-encode'ит trace каждый training step (latent_space параметры тоже обучаются, кэшировать нельзя).
-11. Component-level credit, MC/Hierarchical Shapley, stochastic categorical latents — расширения, не MVP.
+11. **Fitted iteration** (с 2026-05-24): рантайм `DreamerTrainer.train_round` — за раунд собирается `rollouts_per_tick` свежих trace'ов, аннотируется phi один раз, далее WM/AC/LLM фазы крутят честные эпохи по replay буферу (`*_epochs_per_round` параметр). Заменило старую per-tick mini-batch схему. См. § 1.13.
+12. Component-level credit, MC/Hierarchical Shapley, stochastic categorical latents — расширения, не MVP. MC и Hierarchical Computor'ы уже реализованы (§ 1.6).
+13. **NLP-QA трек** (с 2026-05-24): параллельный к arithmetic пайплайн для open-ended QA задач — TruthfulQA loader, F1+EM scorer, free-scratchpad prompts, отдельный no-Dreamer LLM-only baseline. См. § 1.17.
 
 ---
 
@@ -131,11 +133,15 @@ class AbstractShapleyComputor(ABC):
     def _build_scenarios(self, steps: list[int]) -> list[group]: ...
 
     def compute_shapley(
-        self, scenario_values: dict[ScenarioId, float]
+        self, steps: list[int], scenario_values: dict[ScenarioId, float]
     ) -> torch.Tensor:
-        # 1. восстановить композит из self._cache; raise при несоответствии
+        # 1. достать композит из self._cache[tuple(steps)]; raise при отсутствии
         # 2. ДП по дереву: на каждом узле phi внутреннего уровня
-        # 3. вернуть tensor[len(top-level steps)]
+        # 3. вернуть tensor[len(steps)]
+
+    def clear_cache(self):
+        # рекурсивно чистит self._cache + cache wrappee
+        # вызывается между независимыми Shapley-циклами
 ```
 
 Конфиги — wrappee хранится в конфиге, не отдельным аргументом:
@@ -146,7 +152,8 @@ class ExactConfig:
 
 @dataclass
 class MonteCarloConfig:
-    n_samples: int
+    n_groups: int                                  # (в коде называется n_groups, не n_samples)
+    seed: int | None = None
     wrappee: AbstractShapleyComputor | None = None
 
 @dataclass
@@ -210,23 +217,26 @@ LLM logits → top-k embeddings → SoftTokenLatentProjector → plan/result lat
 Совместим по форме с replay-путём (`[T_p, D]` / `[T_r, D]`).
 
 **Initial state:**
-- `h_0` — `nn.Parameter(randn(T_h, D))`, общий для всех trace.
+- `initial_memory_tokens` — `nn.Parameter(randn(T_h, D))`, общий для всех trace.
 - `z_0 = LatentSpace.encode_state(s_0)`.
 
-**Re-encode каждый train_step.** Параметры `LatentSpace` (windowing projections, attention queries, cell-Linear) обучаются вместе с WM. Поэтому latent'ы НЕ кэшируются в replay buffer — они кодируются заново на каждом training step из raw text. Это дороже, но корректно (как в Dreamer V3).
+**Memory reset на encode (важный нюанс реализации).** В коде `LatentSpace.encode_state(state)` всегда возвращает `h = initial_memory_tokens` — то есть при `encode_trace(trace)` каждый `LatentStep.prev_state.h` это один и тот же learnable parameter, а не пропагированный через `WM.transition` memory. WM учится `h_{t+1}` через свой forward, но в следующий training-step его `prev_state.h` сбрасывается обратно. Persistent h как RSSM-памяти в реализации сейчас нет — это сознательное упрощение под teacher-forcing режим.
 
-**Дефолты MVP-config:**
+**Re-encode каждый train_step.** Параметры `LatentSpace` (windowing projections, attention queries, cell-Linear, `initial_memory_tokens`) обучаются вместе с WM. Поэтому latent'ы НЕ кэшируются в replay buffer — они кодируются заново на каждом training step из raw text. Это дороже, но корректно (как в Dreamer V3).
+
+**Дефолты MVP-config (актуальные значения в коде; conference/NLP конфиги переопределяют):**
 ```
-D = 64
-T_q = 4, T_c = 2, T_p = 4, T_r = 4, T_h = 4
-C = 4  (env)
-MAX_STEPS = 4, HORIZON = 4
+D = 128                                  (в notebook'ах; класс default 64)
+T_q = T_p = T_r = T_h = 8, T_c = 2
+C = 6..10  (env)
+MAX_STEPS = 6..10, HORIZON = 6..10
 γ = 0.95
 λ_transition = 1.0, λ_reward = 1.0, λ_continue = 1.0, λ_recon = 0.1
-ce_weight = 1.0, omi_weight = 0.1, entropy_weight = 0.01
-batch_size = 4
-imagination_starts_per_batch = 16
-attention_layers = 2, attention_heads = 4, dropout = 0.1
+ce_weight = 1.0, omi_weight = 1.0 (в classе) / 0.05 (в notebook)
+entropy_weight = 0.01
+batch_size = 10..12
+imagination_starts_per_batch = 16..24
+attention_layers = 3, attention_heads = 8, dropout = 0.0 (класс default) / 0.1 (notebook)
 ```
 
 ### 1.8. WorldModel
@@ -338,6 +348,25 @@ L_actor   = -E[ A_t · log π(cell_idx_t | state_t, plan_latent_t) ] + α · ent
 
 LLM в imagination **не вызывается**. LLM = «обучаемая часть среды», учится отдельно.
 
+**Cell selectors (rollout-side).** Для real rollout'ов нужен механизм выбирающий `cell_idx` ещё до того, как нейронный actor обучен. В коде есть два варианта `CellSelector` (interface):
+- `LLMCellActor(qa_model, ActorPromptBuilder, n_cells)` — кидает в LLM текстовый prompt вида «Pick a slot in [0, C)» и парсит ответ. Используется в `conference_experiment.ipynb` и `nlp_qa_experiment.ipynb` как rollout-side selector. LLM возвращает int, `logits/probs` синтезируются (one-hot на выбранный slot).
+- Нейронный `Actor` — используется внутри `ImaginationActorCriticTrainer` для обучения (там logits настоящие). В rollout'е тоже может быть использован, но в текущих notebook'ах rollout идёт через `LLMCellActor`.
+
+Это разделение — компромисс: пока actor не обучен, LLM выбирает cell разумнее random init'а. После N тиков можно переключить rollout на нейронный actor (сейчас не делается явно).
+
+**LLM** учится отдельно, на реальном trace, с frozen OMI:
+```
+plan_soft   = LLM.forward_topk(planner_prompt, plan_target_tokens)
+plan_latent = SoftTokenLatentProjector(plan_soft)
+# аналогично для result
+omi_score   = OMICritic(state_t, plan_latent, cell_latent, result_latent)  # OMI frozen, forward differentiable
+L_LLM       = ce_weight · CE - omi_weight · omi_score
+```
+
+Градиент течёт через OMI в SoftTokenLatentProjector и XGBLoRA.
+
+**Известная проблема: mode collapse при vanilla.** Когда terminal reward sparse и LLM на baseline решает ≈ 0 задач, RewardPredictor выучивает почти-нулевой target → OMI-критик предсказывает ≈ 0 для всех состояний → `omi_score` в loss'е LLM-trainer'а становится шумом около нуля → остаётся только CE на собственных rollout'ах → self-imitation → drift в emoji / scratchpad-spam / нечитаемый мусор (наблюдалось на arithmetic с tick'а ~30). Fitted iteration частично смягчает (даёт OMI время сойтись на накопленных данных раньше, чем LLM начнёт обучаться). План Б — отключить LLM-фазу полностью (`llm_epochs_per_round=0`).
+
 **LLM** учится отдельно, на реальном trace, с frozen OMI:
 ```
 plan_soft   = LLM.forward_topk(planner_prompt, plan_target_tokens)
@@ -354,24 +383,28 @@ L_LLM       = ce_weight · CE - omi_weight · omi_score
 ```python
 s_0 = env.reset(query)
 trace = EpisodeTrace(query)
-h = h_0  # learnable parameter
 for t in 0..MAX_STEPS-1:
-    z_t            = LatentSpace.encode_state(s_t)
-    state_t        = cat([h, z_t])
     plan_text_t    = planner_LLM(planner_prompt(s_t))
-    plan_latent_t  = LatentSpace.encode_plan(plan_text_t)
-    cell_idx_t     = Actor.select_cell(state_t, plan_latent_t)
+    cell_idx_t     = cell_selector.choose_cell(s_t, plan_text_t)        # LLMCellActor or neural Actor
     result_text_t  = result_LLM(result_prompt(s_t, plan_text_t, cell_idx_t))
-    cell_latent_t  = LatentSpace.encode_cell(cell_idx_t)
-    result_latent  = LatentSpace.encode_result(result_text_t)
-    state_{t+1}    = WM.transition(state_t, plan_latent_t, cell_latent_t, result_latent)
-    h              = state_{t+1}[:T_h]
     s_{t+1}        = env.step(cell_idx_t, result_text_t)
-    trace.append(StepTrace(...))
+    trace.append(StepTrace(plan_text_t, cell_idx_t, actor_logits, result_text_t, s_t, s_{t+1}))
     if s_{t+1}.done: break
-trace.final_score = scorer.score_trace(trace)
-ReplayBuffer.add(trace)
+
+    # early-stop: если scorer уже даёт 1.0 на промежуточном trace, не тратим LLM-вызовы дальше
+    if scorer.score_trace(interim_trace_with_extracted_answer) == 1.0:
+        break
+
+trace.final_answer = _extract_answer(s_T)              # последняя непустая cell (slot N-1 рекомендован)
+trace.final_score  = scorer.score_trace(trace)
+ReplayBuffer.add(trace)                                # phi считается при add (см. § 1.13)
 ```
+
+**Замечания о реализации:**
+- Латенты в rollout'е не вычисляются (не нужны для среды и LLM). Они появляются только когда `TraceReplayer.encode(trace)` вызывается внутри trainer'а.
+- `cell_selector` — это `CellSelector` interface (см. § 1.10); конкретно `LLMCellActor` в текущих notebook'ах.
+- `_extract_answer` берёт последний непустой `state.cells[i]` в обратном порядке slot'ов — поэтому prompt'ы намекают LLM писать финальный ответ в slot `[N-1]` (см. § 1.17 для QA).
+- Batched версия — `BatchedDreamerRolloutRunner.run_batch(queries)`, собирает B planner-промптов в один LLM-call, потом B result-промптов; см. § 1.14.
 
 ### 1.12. Shapley counterfactual прогон
 
@@ -400,62 +433,100 @@ def execute_scenarios(query, scenarios, planner_llm, result_llm, actor, env, sco
 
 Кэш ключуется на последовательности масок до текущего шага. Для empty scenario (все шаги skipped) — `scorer.score_trace(empty_trace)` возвращает 0.
 
-### 1.13. Training step
+### 1.13. Training step (fitted iteration, с 2026-05-24)
+
+Внешний цикл — раунды (`n_rounds`). Каждый раунд = (1) собираем `rollouts_per_tick` свежих trace'ов, (2) аннотируем phi один раз при добавлении в replay, (3) WM / AC / LLM фазы крутят честные эпохи по всему replay'у.
 
 ```python
-batch = ReplayBuffer.sample(N traces)
+def DreamerTrainer.train_round(new_traces):
+    # 1. phi для новых traces — один раз, при add (cached on EpisodeTrace.phi)
+    annotated_new = []
+    for trace in new_traces:
+        phi = shapley_target_builder.build(trace)                       # tensor[T]
+        annotated_new.append(trace.with_phi(phi))
+    for trace in annotated_new:
+        replay_buffer.add(trace)
 
-# 1. Shapley targets
-for trace in batch:
-    scenarios       = computor.create_scenarios(list(range(len(trace))))
-    scores          = execute_scenarios(trace.query, scenarios, ...)   # copies env
-    trace.phi       = computor.compute_shapley(scores)                  # tensor[T]
+    if len(replay_buffer) < batch_size:
+        return
 
-# 2. WorldModel train (на real traces)
-for trace in batch:
-    state_seq, action_seq = LatentSpace.encode_trace(trace, h_0)
-    state_next_pred, r̂, ĉ = WM.unroll(state_seq, action_seq)
-    L_WM = λ_t · MSE(state_next_pred.z_part, state_seq[1:].z_part)
-         + λ_r · MSE(r̂, trace.phi)
-         + λ_c · BCE(ĉ, done_seq)
-         + λ_recon · LatentReconstructor.loss(state_seq.z_part, target_embeddings)
-    backward + wm_opt.step()
+    # 2-4. WM / AC / LLM фазы — N эпох каждая
+    if wm_epochs_per_round > 0:
+        _run_phase("WM", wm_epochs_per_round, world_model_trainer.train_step)
 
-# 3. Imagination + Actor/OMI (latent, без env)
-for (trace, t_start) in sampled (trace, step) pairs from batch:
-    state    = state_seq[t_start]                       # из закодированного real trace
-    imagined = []
-    for h in 0..HORIZON-1:
-        # plan/result берутся из real trace на абсолютном шаге (t_start + h)
-        # (frozen — не обучаются в этом loop'е)
-        plan_h, result_h = trace.plan_latent[t_start + h], trace.result_latent[t_start + h]
-        cell_logits      = Actor(state, plan_h)
-        cell_idx         ~ Categorical(softmax(cell_logits))
-        cell_latent      = LatentSpace.encode_cell(cell_idx)
-        next_state       = WM.transition(state, plan_h, cell_latent, result_h)
-        r̂                = WM.reward(state, plan_h, cell_latent, result_h)
-        ĉ                = WM.continue_(next_state)
-        imagined.append((state, plan_h, cell_idx, cell_latent, result_h, r̂, ĉ))
-        state = next_state
-    G_h = compute_mc_returns(imagined.r̂, imagined.ĉ, γ)   # discount с continue prob
-    L_OMI   = MSE(OMI(state_h, plan_h, cell_latent_h, result_h), G_h)
-    A_h     = G_h - V̂_h
-    L_actor = -E[A_h · log π(cell_idx_h | state_h, plan_h)] + α · entropy(π)
-    backward + opt.step() (отдельные оптимизаторы для OMI и actor)
+    if ac_epochs_per_round > 0:
+        _run_phase("AC", ac_epochs_per_round, actor_critic_trainer.train_step)
 
-# 4. LLM/XGBLoRA train (на real traces, OMI frozen)
-for trace in batch:
-    plan_soft, plan_ce       = LLM.forward_topk(planner_prompt_t, plan_text_t)
-    plan_latent_t            = SoftTokenLatentProjector(plan_soft)
-    # аналогично result
-    omi_score = OMICritic(state_t, plan_latent_t, cell_latent_t, result_latent_t)
-    L_LLM = ce_weight · (plan_ce + result_ce) - omi_weight · omi_score
-    backward + llm_opt.step()
+    if llm_epochs_per_round > 0 and llm_trace_trainer is not None:
+        _run_phase("LLM", llm_epochs_per_round, llm_trace_trainer.train_step)
+
+
+def _run_phase(name, n_epochs, step_fn):
+    for _ in range(n_epochs):
+        for raw_batch in replay_buffer.iter_epoch(batch_size):           # shuffled, drop_last
+            batch = trace_replayer.encode(raw_batch)                     # re-encode latents
+            step_fn(batch)
 ```
 
-Среда участвует **только** в шаге 1 (Shapley scenarios) и в inference (real rollout, до батча).
+**Per-trainer семантика (что считается на каждом step_fn):**
 
-### 1.14. Батчи и gradient accumulation
+```python
+# WM train_step(batch)
+for trace in batch:                                                      # micro-backward per step
+    state_seq, action_seq = batch.latent_traces[trace.idx]
+    for t in 0..T-1:
+        L_t = λ_t · MSE(state_next_pred.z, state_seq[t+1].z.detach())   # teacher forcing на z
+            + λ_r · MSE(r̂_t, _reward_target(trace.phi, t))               # см. ниже про fallback
+            + λ_c · BCE(ĉ_t, done_t)
+            + λ_recon · L_recon_t                                         # CE по vocab, § 1.8
+        L_t.backward()                                                    # граф шага t освобождается
+clip_grad_norm_(wm.parameters(), 1.0)
+wm_opt.step()
+
+# AC train_step(batch)
+sample (trace, t_start) pairs from batch
+for (trace, t_start):
+    state    = batch.latent_traces[trace.idx].steps[t_start].prev_state
+    imagined = imagination_runner.imagine(state, plan_latents_frozen, result_latents_frozen, actor, horizon)
+    G_h      = compute_mc_returns(imagined.r̂, imagined.ĉ, γ)             # discount × continue prob
+    L_OMI    = MSE(OMI(state_h, plan_h, cell_latent_h, result_h), G_h)
+    A_h      = G_h - V̂_h
+    L_actor  = -E[A_h · log π(cell_idx_h | state_h, plan_h)] + α · entropy(π)
+    backward + opt.step()                                                # отдельные opt для OMI и actor
+
+# LLM train_step(batch) — micro-backward per micro
+opt.zero_grad()
+for trace in batch:
+    for step in trace.steps:
+        plan_soft, plan_ce       = LLM.forward_topk(planner_prompt(step.prev_state), step.plan_text)
+        plan_latent              = SoftTokenLatentProjector(plan_soft)
+        # аналогично result
+        omi_score                = OMICritic(state, plan_latent, cell_latent, result_latent)  # frozen OMI
+        L_micro                  = ce_weight · (plan_ce + result_ce) - omi_weight · omi_score
+        L_micro.backward()
+clip_grad_norm_ + llm_opt.step()
+```
+
+**`_reward_target` с fallback:** если `trace.phi is not None` (Shapley track) — target шага t = `phi[t]`. Если `phi is None` (vanilla track без Shapley) — target = `0` для всех шагов кроме последнего, на последнем = `final_score`. Это позволяет одному коду обучать и vanilla, и shapley conditions.
+
+**OMI target = MC return над predicted r̂.** В imagination используется RewardPredictor (`r̂_t`), не реальный phi. Phi заходит только в WM через RewardPredictor's training target — то есть OMI учится на «выученной» аппроксимации phi.
+
+**Конфигурация (текущие notebook'и):**
+- `rollouts_per_tick = 100`
+- `batch_size = 10..12`
+- `n_rounds = 3..10` (зависит от эксперимента)
+- `wm/ac/llm_epochs_per_round`: 1..2 (cap 3) — больше «честных» проходов = больше время; для Shapley conditions держим 2 потому что phi дорогие, хочется выжать больше use из каждого аннотированного trace.
+- `replay_capacity`: `rollouts_per_tick × n_rounds + headroom`
+
+**Phi caching.** Phi новых traces считается один раз — в момент `_annotate_with_phi` при add в replay. Старые traces в буфере уже носят свой phi на `EpisodeTrace.phi`. На каждом mini-batch sample мы НЕ пересчитываем counterfactual rollouts — это критично для производительности (один Shapley counter-rollout ≈ T × LLM_calls).
+
+Среда участвует **только** в шаге 1 (Shapley scenarios при add) и в inference (real rollout перед раундом).
+
+### 1.14. Батчи и gradient accumulation (реализовано)
+
+Раньше было «future work»; на 2026-05-24 уже работает в conference/NLP notebook'ах.
+
+
 
 LLM-вызовы (planner + result) — главный bottleneck по латентности. WM/Actor/OMI на латентах дёшевы, но MSE/CE по `[T_steps · L_max · D]` тензорам легко OOM'ит на T4/L4 при `D=2048`. Чтобы влезать в один GPU при разумном `batch_size`, оба горячих участка работают с micro-батчами и accumulate-gradient'ом.
 
@@ -509,6 +580,41 @@ V̂ = OMICritic_Transformer(omi_input).pool() → scalar
 
 Расширение: разложить `φ[t]` на вклады отдельных компонентов `generate_plan` / `select_cell` / `generate_result`. Тип `ActionComponentMask` готов под это; partial masks в MVP-executor'е поднимают `NotImplementedError`. MC/Hierarchical Computor'ы упрощают это (можно сделать иерархию step → components).
 
+### 1.17. NLP-QA трек (TruthfulQA + free-scratchpad)
+
+Параллельный к arithmetic пайплайн для open-ended текстовых QA задач. Архитектурно идентичен — Env / WM / Actor / OMI / Shapley те же — отличаются только: scorer (token F1 + EM вместо exact arithmetic match), dataset (TruthfulQA вместо генератора арифметики), prompts (free-scratchpad без арифметической специфики), и добавлен `llm_only` baseline (без Dreamer вообще).
+
+**Dataset.** `TruthfulQALoader` (`code/benchmarking/qa.py`) грузит `truthful_qa/generation` split через HuggingFace datasets и режет на train/val. Каждый `QAExample` имеет `query`, `answer` (best_answer), `metadata['correct_answers']` (все принятые aliases, включая best).
+
+**Scorer.** `QAF1Scorer(golds_by_query)` (`code/dreamer/scoring.py`) — HotpotQA-style normalization (lowercase, strip articles/punctuation, collapse whitespace) → token F1 — max'ится по списку aliases. EM (exact match после normalization) short-circuit'ит к `1.0`. Unknown query → `0.0` (rollouts на невиданных вопросах не получают спурьезной награды).
+
+**Prompts (free scratchpad).** `prompts_qa.py`:
+- `QAPlannerPromptBuilder`: «выбери что записать в следующий slot; это может быть sub-question, факт, частичный вывод, или финальный ответ»
+- `QAActorPromptBuilder`: «выбери slot для записи; по конвенции `[N-1]` зарезервирован под финальный ответ»
+- `QAResultPromptBuilder`: содержит роль slot'а — для `[N-1]` подсказка «это final-answer slot, пиши полный ответ», иначе «короткая промежуточная заметка»
+
+Конвенция «slot `[N-1]` = final-answer slot» нужна потому что `DreamerRolloutRunner._extract_answer` берёт последнюю непустую cell в reverse-order — без явной конвенции actor может никогда не «закоммитить» ответ в видимое место. Actor должен научиться выбирать `[N-1]` в момент готовности.
+
+**`llm_only` baseline.** Изолированная функция `run_llm_only_baseline(seed)` (в notebook'е), не использует ни Env, ни Dreamer:
+```python
+prompts = [_qa_baseline_prompt(ex.query) for ex in val_examples]
+preds   = qa.batch_answer(prompts)
+for ex, pred in zip(val_examples, preds):
+    fake_trace = EpisodeTrace(query=ex.query, ..., final_answer=pred)
+    score = scorer.score_trace(fake_trace)
+```
+Считает mean F1 / EM против gold, dump'ит `predictions.jsonl` + `summary.json` с `n_rounds=0`. На plot'ах рисуется горизонтальной dashed-baseline на validation-графике.
+
+**Conditions:** `['llm_only', 'vanilla', 'shapley_hierarchical']` — диспетчер в notebook'е роутит `llm_only` к `run_llm_only_baseline`, остальные к стандартному `run_condition(...)` через `DreamerTrainer.train_round`. Все три используют одну и ту же `qa` (LLM) и `scorer`.
+
+**Конфигурация (`notebooks/nlp_qa_experiment.ipynb`):**
+```
+n_cells = 6, max_steps = 6
+n_train = 500, n_val = 100
+batch_size = 10, rollouts_per_tick = 100, n_rounds = 5
+epochs_per_round_by_condition = {'vanilla': 2, 'shapley_hierarchical': 2}
+```
+
 ---
 
 ## 2. Код
@@ -544,28 +650,35 @@ V̂ = OMICritic_Transformer(omi_input).pool() → scalar
 - `Env` — gym-style: `reset(query) → State`, `step(cell_idx, result_text) → State`, `snapshot() → State`, `restore(snapshot)`. Snapshot — deepcopy для arithmetic env.
 
 **`code/dreamer/traces.py`**
-- `StepTrace` (frozen) — содержимое ячеек на входе, `plan_text`, `selected_cell_idx`, `cell_logits`, `result_text`. Латенты НЕ хранятся в trace — кодируются каждый train_step.
-- `EpisodeTrace` (frozen) — `query`, `steps`, `final_state`, `final_score`, опциональное `phi: torch.Tensor | None` для Shapley-аннотации. Метод `.with_phi(phi) → EpisodeTrace`.
+- `StepTrace` (frozen) — содержимое ячеек на входе, `plan_text`, `selected_cell_idx`, `actor_logits` / `actor_probs` (от cell selector), `result_text`, `prev_state` / `next_state` (`Env.State`). Опциональные поля: `plan_token_ids`, `plan_topk_*`, `result_topk_*` (используются soft-token LLM trainer'ом). Латенты НЕ хранятся в trace — кодируются каждый train_step.
+- `EpisodeTrace` (frozen) — `query`, `steps`, `final_state`, `final_score`, `final_answer: str | None` (извлекается из `final_state.cells` rollout-runner'ом), опциональное `phi: torch.Tensor | None` для Shapley-аннотации. Метод `.with_phi(phi) → EpisodeTrace`.
 
-`CriticTargets` **удаляется** — больше не используется.
+`CriticTargets` **удалён** — больше не используется.
 
-**`code/dreamer/prompts.py`** — `PlannerPromptBuilder`, `ResultPromptBuilder`. Без изменений.
+**`code/dreamer/prompts.py`** — `PlannerPromptBuilder`, `ActorPromptBuilder`, `ResultPromptBuilder` для arithmetic задач. `ActorPromptBuilder` — для `LLMCellActor` (текстовый prompt «pick slot in [0, C)»).
 
-**`code/dreamer/scoring.py`** — `Scorer(Protocol)`, `ArithmeticScorer`. Контракт: `score_trace(trace) → float` корректно обрабатывает пустой trace (`steps == []`) и возвращает 0.
+**`code/dreamer/prompts_qa.py`** (NLP-QA трек) — `QAPlannerPromptBuilder`, `QAActorPromptBuilder`, `QAResultPromptBuilder` для free-scratchpad QA. Конвенция slot `[N-1]` = final-answer (см. § 1.17).
+
+**`code/dreamer/scoring.py`**
+- `Scorer(Protocol)` — `score_trace(trace) → float`.
+- `ArithmeticScorer` — AST-eval `trace.query`, сравнивает с `trace.final_answer`. Корректно обрабатывает пустой trace (→ 0).
+- `QAF1Scorer(golds_by_query)` — HotpotQA-style normalize + token F1, max по `correct_answers` aliases, EM short-circuits к 1.0 (§ 1.17).
 
 **`code/dreamer/actor.py`**
-- `Actor(nn.Module)` — одна голова `cell_head`: `forward(state_t, plan_latent_t) → cell_logits ∈ [C]`. Метод `select_cell(state_t, plan_latent_t) → (cell_idx, cell_logits)` для inference и rollout. Plan/result не предсказываются — они приходят от LLM как «часть среды».
+- `CellSelector(Protocol)` — `choose_cell(state, plan_text) → CellDecision(cell_idx, logits, probs)`. Используется rollout-runner'ом и executor'ом.
+- `Actor(nn.Module)` — нейронный actor: одна голова `cell_head`: `forward(state_t, plan_latent_t) → cell_logits ∈ [C]`. Метод `select_cell(state_t, plan_latent_t, sample=True) → (cell_idx, cell_logits)`. Используется в `ImaginationActorCriticTrainer`.
+- `LLMCellActor(qa_model, ActorPromptBuilder, n_cells)` — LLM-based selector: формирует prompt → LLM возвращает int → CellDecision с one-hot logits. Используется в rollout'ах текущих notebook'ов. `batch_choose_cell(states, plan_texts)` для batched executor'а.
+- `HeuristicCellSelector` — round-robin / random fallback для тестов.
 
 **`code/dreamer/omi_critic.py`**
-- `OMIInputComposer` — формирует `omi_input` по § 1.15.
-- `OMICritic(nn.Module)` — Transformer → scalar `V̂`.
+- `OMICritic(nn.Module)` — Transformer над `cat([h_t, z_t, plan, cell, result])` → pool → scalar `V̂`. Input composition встроена в `forward` (отдельного `OMIInputComposer` класса нет — старое название из спеки).
+- `SoftTopKEmbeddingComposer` — для soft-token путей.
 
 **`code/dreamer/world_model.py`**
 - `LatentTransitionModel(nn.Module)` — Transformer encoder; принимает `(state_t, plan_t, cell_t, result_t)`, возвращает `state_{t+1}` = `cat([h_{t+1}, z_{t+1}])`.
 - `RewardPredictor(nn.Module)` — на `(state_t, plan_t, cell_t, result_t) → scalar r̂_t`.
 - `ContinuePredictor(nn.Module)` — на `state_{t+1} → continue logit`.
-- `LatentReconstructor(nn.Module)` — BERT-MLM-style: pad-and-mask BERT-encoder поверх `z`, затем `Linear(D, H)` + tied `LLM.lm_head` (frozen), CE по vocab (§ 1.8).
-- `WorldModel(nn.Module)` — композирует выше; методы `transition`, `reward`, `continue_`, `reconstruct`, `forward` (полный шаг), `unroll` (по trace), `initial_h`.
+- `WorldModel(nn.Module)` — композит выше. Публичный API минимален: `forward(state, plan, cell, result) → (next_state, reward, continue_logit)`. `transition`/`reward_predictor`/`continue_predictor` — submodules. Методов `reward`/`continue_`/`reconstruct`/`unroll`/`initial_h` НЕТ (старая спека их обещала; reconstruction живёт в `HybridAttentionLatentSpace`, см. ниже).
 
 **`code/dreamer/imagination.py`**
 - `ImaginedStep` (frozen) — `state`, `plan_latent`, `cell_idx`, `cell_logits`, `cell_latent`, `result_latent`, `reward_hat`, `continue_prob`.
@@ -573,56 +686,68 @@ V̂ = OMICritic_Transformer(omi_input).pool() → scalar
 - `ImaginationRunner` — `imagine(state_start, plan_latents_frozen, result_latents_frozen, actor, world_model, latent_space, horizon) → ImaginedTrajectory`. `plan_latents_frozen` и `result_latents_frozen` берутся из real trace и подаются как фиксированные «outputs обучаемой среды».
 
 **`code/dreamer/replay.py`**
-- `ReplayBuffer` — deque, хранит EpisodeTrace (только raw text + final_score, без латентов). Sample by batch. Latent re-кодируются каждый training step (latent_space обучается, кэшировать нельзя).
-- `TraceReplayer` — `encode(trace, latent_space) → trace_with_latents` вызывается на каждом training step из `DreamerTrainer.train_step`.
-- `ReplayBatch` (frozen) — список trace'ов с latent и `phi: torch.Tensor`.
+- `ReplayBuffer(capacity, rng)` — deque, хранит raw `EpisodeTrace` (с phi-аннотацией). Без латентов.
+  - `add(trace)` — добавляет; при переполнении deque-old выкидывается.
+  - `sample(batch_size) → list[EpisodeTrace]` — random без replacement из всего буфера (используется для legacy/quick API).
+  - `iter_epoch(batch_size)` — генератор mini-batch'ей: shuffle всех traces → итерирует full batch'ами, drop_last partial. Используется внутри `DreamerTrainer._run_phase` как «честная» эпоха.
+- `TraceReplayer(latent_space)` — `encode(raw_batch) → ReplayBatch` вызывается на каждом mini-batch внутри `_run_phase`.
+- `ReplayBatch` (frozen, kw_only) — `traces: list[EpisodeTrace]`, `latent_traces: list[LatentTrace]`, `metadata: dict`.
 
-**`code/dreamer/rollout.py`** — `DreamerRolloutRunner.run(query) → EpisodeTrace`. Реальный rollout по § 1.11.
+**`code/dreamer/rollout.py`** — `DreamerRolloutRunner.run(query) → EpisodeTrace`. Реальный rollout по § 1.11; включает early-stop на `_is_solved`.
 
-**`code/dreamer/batched_rollout.py`** — `BatchedDreamerRolloutRunner.run(queries) → list[EpisodeTrace]`. На каждом шаге собирает `B` planner-промптов в один batch-call, потом `B` result-промптов; см. § 1.14.
+**`code/dreamer/batched_rollout.py`** — `BatchedDreamerRolloutRunner.run_batch(queries) → list[EpisodeTrace]`. На каждом шаге собирает `B` planner-промптов в один batch-call, потом `B` result-промптов; см. § 1.14.
 
-**`code/dreamer/action_scenario_executor.py`** (Фаза 2)
-- `SequentialActionScenarioExecutor` — § 1.12. Зависимости: env, planner_qa_model, result_qa_model, actor, prompt_builders, scorer. Методы: `execute(scenarios) → dict[ScenarioId, float]`, `execute_one`, внутренние `_generate_plan`, `_select_cell`, `_generate_result`, `_extract_answer`. Prefix cache внутри `execute`.
-- `BatchedActionScenarioExecutor` — то же API, но одношаговые LLM-вызовы (planner + result) собираются поперёк сценариев одного query и шлются в `LLM.batch_answer(prompts, max_batch=K)` (см. § 1.14).
-- (Future) `PrefixCachingActionScenarioExecutor` — оптимизация.
+**`code/dreamer/action_scenario_executor.py`**
+- `SequentialActionScenarioExecutor` — § 1.12. Зависимости: env, planner_qa_model, result_qa_model, cell_selector, planner_prompt_builder, result_prompt_builder, scorer. Методы: `execute(scenarios) → dict[ScenarioId, float]`, `execute_one`. Prefix cache по `tuple(s.mask.is_all_enabled for s in scenario.steps[:length])`.
 
-**`code/dreamer/real_shapley_targets.py`** (Фаза 3)
+**`code/dreamer/batched_action_scenario_executor.py`** — `BatchedActionScenarioExecutor` — то же API, но одношаговые LLM-вызовы (planner + result) собираются поперёк сценариев одного query и шлются в `LLM.batch_answer(prompts, max_batch=K)`.
+
+**`code/dreamer/real_shapley_targets.py`**
 - `RealCounterfactualShapleyTargetBuilder(computor, executor)` — `build(trace) → torch.Tensor`.
 
 **`code/dreamer/training.py`**
-- `WorldModelTrainer` — `train_step(trace_batch_with_phi)`; loss по § 1.8. Backward делается per-step (micro-backward, см. § 1.14), потом один `optimizer.step()` + grad clipping.
-- `ImaginationActorCriticTrainer` — `train_step(state_batch)`; imagination → OMI loss + actor loss.
-- `LLMTrainer` / `LLMTraceGradientTrainer` — `train_step(trace_batch)`; CE + OMI score, OMI frozen. Backward per-step (см. § 1.14).
-- `DreamerTrainer` — оркестрирует: sample → shapley → WM → imagination AC → LLM. Логирует фазы через `CLILogger` (см. § 2.2).
+- `WorldModelTrainer` — `train_step(batch)`; loss по § 1.8 + per-step `_reward_target(trace.phi, t)` с sparse fallback (см. § 1.13). Дополнительный micro-step recon на `final_state`. Micro-backward per step, потом один `optimizer.step()` + grad clipping.
+- `ImaginationActorCriticTrainer` — `train_step(batch)`; sample `(trace, t_start)` пар, imagination через `ImaginationRunner`, MC return `G_h = Σ γ^k · r̂_k`, `L_OMI = MSE(V̂, G_h)`, REINFORCE actor + entropy.
+- `LLMTraceGradientTrainer` (в `llm_training.py`) — `train_step(traces, latent_traces)`; soft-token LLM forward → SoftTokenLatentProjector → frozen OMI; `loss = ce_weight · CE − omi_weight · omi_score`. Backward per step (micro-grad-accum).
+- `DreamerTrainer` — fitted-iteration orchestrator: `train_round(new_traces)` → annotate phi → add → запускает WM / AC / LLM фазы по `*_epochs_per_round` (см. § 1.13). Параметры конструктора: `wm_epochs_per_round`, `ac_epochs_per_round`, `llm_epochs_per_round` (default = 1).
 
-`dreamer/shapley_targets.py` со старым `ShapleyTargetBuilder`/`StepValueFunction` **удаляется**.
+Старый класс `LLMTrainer` (предлагался в спеке) не существует — есть только `LLMTraceGradientTrainer`. `dreamer/shapley_targets.py`, `dreamer/critics.py`, `dreamer/llm_xgblora_*` удалены в Фазе 0.
 
-**`code/dreamer/llm_training.py`** — может слиться с `training.LLMTrainer` или остаться отдельным модулем для `LLMTraceGradientTrainer`-логики.
+**`code/dreamer/cli_logger.py`** — `CLILogger(enabled)` с методами `info / success / task(label, progress)`. Используется во всех trainer'ах и notebook'ах для структурированного вывода фаз/таймингов.
+
+**`code/dreamer/llm_training.py`** — `LLMTraceGradientTrainer` (см. выше).
+
+**`code/dreamer/llm_actor.py`** — `LLMTopKPlanGenerator`, `LLMTopKResultGenerator`, `LLMTopKLatentOutput`. Soft-token путь LLM для дифференцируемого обучения plan/result (используется в `LLMTraceGradientTrainer`).
 
 **`code/dreamer/model_factory.py`**
-- `DreamerComponents` (frozen) — env, latent_space, actor, world_model, omi_critic, planner_llm, result_llm, scorer, prompts.
-- `DreamerModelFactory.build(config) → DreamerComponents`.
+- `DreamerComponents` (frozen) — только `latent_space, world_model, actor, omi_critic`. Остальное (env / LLMs / scorer / prompts) передаётся отдельно через конструкторы trainer'ов/rollout'ов — спорное решение оставлено как есть, переделывать в большой рефакторинг не стали.
+- `DreamerModelFactory(latent_factory).build(config) → DreamerComponents`.
 
-**`code/dreamer/objectives.py`** — `LossWeights`, агрегатор `DreamerLosses.compute_total_loss(**parts)`.
+**`code/dreamer/objectives.py`** — `LossWeights` (`reconstruction_loss`, `transition_loss`, `reward_loss`, `continue_loss`, `entropy_loss`, + legacy поля `plan_critic_loss / result_critic_loss / actor_critic_loss / value_loss` из прошлой архитектуры — не используются, но оставлены для backward-compat в configs). `DreamerLosses(LossWeights).compute_total_loss(**parts)`.
 
-**`code/dreamer/__init__.py`** — публичная поверхность (сейчас пустой).
+**`code/dreamer/__init__.py`** — публичная поверхность.
 
 ### 2.3. `code/dreamer/latent/`
 
 **`code/dreamer/latent/base.py`**
-- `LatentSpec` (frozen) — `T_q`, `T_c`, `T_p`, `T_r`, `T_h`, `C`, `D`, `num_item_types`, `embedding_dim`.
-- `LatentState` — `h_t`, `z_t`, опционально cell-разбивка z.
-- `LatentStep` — `state_before`, action latents, `state_after`.
-- `LatentTrace` — список `LatentStep`'ов.
-- `StateReconstruction` — pair (recon, target, mask) для loss'а.
-- `LatentSpace(nn.Module)` — `encode_state(state) → z_t`, `encode_plan(text) → plan_latent`, `encode_result(text) → result_latent`, `encode_cell(idx) → cell_latent`, `encode_trace(trace, h_0) → LatentTrace`, `initial_h()`.
+- `LatentSpec` (frozen) — `query_steps`, `cell_steps`, `plan_steps`, `result_steps`, `memory_steps`, `n_cells`, `depth`, `num_item_types`, `embedding_dim`, `feature_dim` (последнее — из `settings.TEXT_FEATURE_DIM`, не в исходной спеке).
+- `LatentState` — `h`, `z`, `z_mask`, `h_mask`, `global_state`, опционально `cells` (per-cell разбивка z для actor input'а).
+- `LatentStep` — `prev_state`, `next_state`, action-латенты (`plan`, `cell`, `result`), `reward`, опционально `metadata`.
+- `LatentTrace` — список `LatentStep`'ов + initial state.
+- `LatentSpace(nn.Module)` (interface) — `encode_state(state, plan_text=None) → LatentState`, `encode_step(prev, plan_text, cell_idx, result_text, next) → LatentStep`, `encode_trace(trace) → LatentTrace`, `encode_cell(cell_idx) → tensor[D]`, `initial_memory() → tensor[T_h, D]`. **Нет** отдельных `encode_plan` / `encode_result` — plan/result кодируются внутри `encode_step` через `window_item_encoder`.
+
+**`code/dreamer/latent/hybrid_attention_latent.py`** — конкретная реализация `LatentSpace` (тип `hybrid_attention`):
+- `HybridAttentionLatentSpace` — основной класс.
+- `AttentionSequenceReconstructor` — BERT-MLM-style decoder поверх `z` (живёт здесь, не в WM).
+- `HybridAttentionReconstructionLoss` — CE loss поверх vocab.
 
 **`code/dreamer/latent/windowing.py`**
-- `WindowConfig` (frozen) — output_steps, min_window_size, max_length, strategy.
-- `WindowSelectionStrategy(Protocol)` + реализации: `SlidingWindowStrategy` (MVP, uniform), `WordBoundaryStrategy`, `SentenceBoundaryStrategy`, `ArithmeticWindowStrategy`.
-- `WindowedTextEncoder(nn.Module)` — embeddings → windows → attention aggregation → fixed `[output_steps, D]`.
+- `WindowSpec` (frozen) — `output_steps`, `min_window_size`. Стратегии живут отдельно (`WindowingConfig` / `WindowingFactory`).
+- `WindowSelectionStrategy(Protocol)` + реализации: `UniformWindowStrategy` (MVP), `WordBoundaryStrategy`, `SentenceBoundaryStrategy`, `ArithmeticWindowStrategy`.
+- `WindowedItemEncoder(nn.Module)` — embeddings → windows → attention aggregation → fixed `[output_steps, D]`.
+- Дополнительные encoder'ы под разные типы текста: `HybridWindowedItemEncoder`, `TextWindowedItemEncoder`, `ArithmeticWindowedItemEncoder`.
 
-Имена обновлены под спеку (старое `WindowSpec`/`WindowedItemEncoder`/`UniformWindowStrategy` переименовать).
+(Старая спека предлагала переименовать `WindowSpec → WindowConfig`, `UniformWindowStrategy → SlidingWindowStrategy`, `WindowedItemEncoder → WindowedTextEncoder` — **не сделано**, код держит старые имена.)
 
 **`code/dreamer/latent/attention.py`** — `AttentionBlock`, `AttentionStack`, `AttentionPooler`. Без структурных изменений.
 
@@ -634,7 +759,17 @@ V̂ = OMICritic_Transformer(omi_input).pool() → scalar
 
 **`code/dreamer/llm_latent.py`** — `SoftTokenLatentProjector`. Без структурных изменений.
 
-### 2.4. `code/nn/`
+### 2.4. `code/benchmarking/`
+
+**`code/benchmarking/arithmetic.py`** — `ArithmeticDatasetGenerator(n_ops_min, n_ops_max, operand_min, operand_max, seed)` + `ArithmeticExample`. Генерирует случайные арифметические выражения и их ответы. Используется в `conference_experiment.ipynb`.
+
+**`code/benchmarking/qa.py`** (NLP-QA трек) — `QAExample` + `TruthfulQALoader(seed).load(n_train, n_val) → (train, val)`. Грузит `truthful_qa/generation` через HuggingFace datasets, shuffle + slice. См. § 1.17.
+
+**`code/benchmarking/splits.py`** — утилиты разбиения.
+
+**`code/benchmarking/jsonl_io.py`** — IO для metrics/traces.
+
+### 2.5. `code/nn/`
 
 **`code/nn/providers/local/local_model_loader.py`** — `LocalModelLoader`. Без изменений.
 
@@ -646,11 +781,11 @@ V̂ = OMICritic_Transformer(omi_input).pool() → scalar
 
 ---
 
-## 3. План реализации с текущего состояния
+## 3. План реализации и статус
 
-Состояние на 2026-05-23: Фаза 1 (старая декомпозиция через `HierarchicalShapleyModel` / `ShapleyModel`) сделана, но требует переделки под новый API из § 2.1. WorldModel/training/replay написаны под старую модель reward (sparse + model-based ShapleyTargetBuilder), нужно переписать.
+Состояние на 2026-05-24: **Фазы 0–7 завершены**, MC/Hierarchical Computor'ы реализованы (Фаза 8 частично), Batched executor готов. Активная работа — Фаза 9 (NLP-QA) и стабилизация fitted-iteration.
 
-### Фаза 0. Cleanup старого кода
+### Фаза 0. Cleanup старого кода ✓ сделано
 
 - Удалить `code/dreamer/shapley_targets.py` (старый `ShapleyTargetBuilder`, `StepValueFunction`, `BaseValueFunction`).
 - Удалить `CriticTargets` из `code/dreamer/traces.py`.
@@ -658,7 +793,7 @@ V̂ = OMICritic_Transformer(omi_input).pool() → scalar
 - В `tests/test_smoke.py`, `tests/test_integration_dreamer.py`, `tests/test_integration_full_llm_pipeline.py`, `scripts/manual_pipeline_check.py` — отвязать от старого ShapleyTargetBuilder (временно закомментировать; перепишутся в Фазах 4–7).
 - Удалить `code/shapley/permutations.py`, `code/shapley/shapley.py` (старые ExactShapley/MC) — функциональность переезжает в Computor'ы.
 
-### Фаза 1. Shapley API под новый контракт
+### Фаза 1. Shapley API под новый контракт ✓ сделано
 
 - В `code/shapley/types.py`: оставить `ActionComponent`, `ActionComponentMask`, `StepActionScenario`, `ActionScenario`. `ActionScenarioResult` — решить на месте, либо оставить, либо заменить на `dict[ScenarioId, float]` в API.
 - Заменить `code/shapley/model.py` + `code/shapley/hierarchical.py` на `code/shapley/computor.py`:
@@ -671,7 +806,7 @@ V̂ = OMICritic_Transformer(omi_input).pool() → scalar
 - Переписать `tests/test_shapley_scenarios.py` под новый API.
 - Переписать `scripts/demo_hierarchical_shapley.py`.
 
-### Фаза 2. Executor
+### Фаза 2. Executor ✓ сделано
 
 - Добавить `Env.snapshot()` / `restore(snapshot)` в `code/dreamer/env.py`.
 - Создать `code/dreamer/action_scenario_executor.py` с `SequentialActionScenarioExecutor` по § 1.12 + prefix cache.
@@ -682,11 +817,11 @@ V̂ = OMICritic_Transformer(omi_input).pool() → scalar
   - Empty scenario — `scorer.score_trace(empty_trace)` → 0.
 - Обеспечить, что `ArithmeticScorer` корректно обрабатывает пустой trace.
 
-### Фаза 3. Real Shapley target builder
+### Фаза 3. Real Shapley target builder ✓ сделано
 
 - `code/dreamer/real_shapley_targets.py`: `RealCounterfactualShapleyTargetBuilder(computor, executor)` с `.build(trace) → torch.Tensor[T]`.
 
-### Фаза 4. WorldModel с (h_t, z_t) и Shapley reward
+### Фаза 4. WorldModel с (h_t, z_t) и Shapley reward ✓ сделано
 
 - Переписать `code/dreamer/world_model.py`:
   - `LatentTransitionModel` — Transformer encoder, на вход `cat([h_t, z_t, plan_t, cell_t, result_t])`, на выход `cat([h_{t+1}, z_{t+1}])`.
@@ -697,7 +832,7 @@ V̂ = OMICritic_Transformer(omi_input).pool() → scalar
 - В `code/dreamer/latent/base.py`: добавить `T_h` в `LatentSpec`, `initial_h` в `LatentSpace`.
 - Обновить `code/dreamer/training.py:WorldModelTrainer.train_step` — потреблять `trace.phi`, не `trace.final_score`.
 
-### Фаза 5. Imagination + OMI + Actor
+### Фаза 5. Imagination + OMI + Actor ✓ сделано
 
 - Переписать `code/dreamer/actor.py`: одна голова `cell_head`; `Actor.forward(state, plan_latent) → cell_logits`; метод `select_cell`.
 - Переписать `code/dreamer/imagination.py`: `ImaginedStep` (state, plan_latent_frozen, cell_idx, cell_latent, result_latent_frozen, r̂, ĉ); `ImaginationRunner.imagine(state_start, plan_latents_frozen, result_latents_frozen, actor, world_model, latent_space, horizon)`.
@@ -709,7 +844,7 @@ V̂ = OMICritic_Transformer(omi_input).pool() → scalar
   - `L_OMI = MSE(V̂(state_h, plan_h, cell_latent_h, result_h), G_h)`.
   - `L_actor = -E[A_h · log π(cell_idx_h | state_h, plan_h)] + α · entropy`.
 
-### Фаза 6. DreamerTrainer orchestration
+### Фаза 6. DreamerTrainer orchestration ✓ сделано (переписан под fitted-iteration 2026-05-24)
 
 - Переписать `code/dreamer/training.py:DreamerTrainer.train_step`:
   1. Sample N traces из replay buffer.
@@ -719,7 +854,7 @@ V̂ = OMICritic_Transformer(omi_input).pool() → scalar
   5. `LLMTrainer.train_step(batch)` — CE + OMI signal с frozen OMI.
 - Решить, где живут `trace.phi`: либо как поле `EpisodeTrace`, либо параллельный `dict[trace_id → phi]` внутри `DreamerTrainer.train_step`. Дефолт — поле trace (mutable атрибут или новый «PhiAnnotated» wrapper).
 
-### Фаза 7. Notebook и эксперименты
+### Фаза 7. Notebook и эксперименты ✓ сделано (`conference_experiment.ipynb`)
 
 - В `notebooks/colab_experiment.ipynb`:
   - Удалить `fake_shapley` и старый `ShapleyTargetBuilder`.
@@ -728,13 +863,28 @@ V̂ = OMICritic_Transformer(omi_input).pool() → scalar
 - Переписать `scripts/manual_pipeline_check.py` на новый путь.
 - Обновить логирование: scenario count, scenario execution time, mean scenario score, φ mean/std, WM reward loss, OMI loss, actor loss, LLM CE loss, OMI score, lora_grad_norm, validation accuracy.
 
-### Фаза 8. Расширения (после MVP)
+### Фаза 8. Расширения (частично сделано)
 
-- `MonteCarloShapleyComputor` — реализация sampling.
-- `HierarchicalShapleyComputor` — реализация блочной декомпозиции.
-- Component-level credit (partial `ActionComponentMask`).
-- `PrefixCachingActionScenarioExecutor` (если prefix cache в Sequential окажется недостаточным), `BatchedActionScenarioExecutor`.
-- Stochastic categorical latents в z_t (Dreamer V3 RSSM).
-- λ-return / TD(λ) target для OMI.
-- Token-level Shapley (упоминается в `ARCHITECTURE.md`).
-- Batched `generate` в `LocalQAModel`.
+- ✓ `MonteCarloShapleyComputor` — реализация sampling.
+- ✓ `HierarchicalShapleyComputor` — реализация блочной декомпозиции (с `scale = phi_block · inner_share / sum_inner` heuristic'ом).
+- ✓ `BatchedActionScenarioExecutor` + `BatchedDreamerRolloutRunner` + `LocalQAModel.batch_answer`.
+- ☐ Component-level credit (partial `ActionComponentMask`).
+- ☐ `PrefixCachingActionScenarioExecutor` (если prefix cache в Sequential окажется недостаточным).
+- ☐ Stochastic categorical latents в z_t (Dreamer V3 RSSM).
+- ☐ λ-return / TD(λ) target для OMI.
+- ☐ Token-level Shapley.
+
+### Фаза 9. NLP-QA трек ✓ сделано (2026-05-24)
+
+- ✓ `code/benchmarking/qa.py` — `TruthfulQALoader` + `QAExample`.
+- ✓ `code/dreamer/scoring.py:QAF1Scorer` — HotpotQA-style normalize + F1 + EM, max по aliases.
+- ✓ `code/dreamer/prompts_qa.py` — free-scratchpad Planner / Actor / Result builders с конвенцией slot `[N-1]` = final answer.
+- ✓ `notebooks/nlp_qa_experiment.ipynb` — три condition'а: `llm_only` (no-Dreamer baseline), `vanilla` (sparse terminal F1), `shapley_hierarchical` (dense phi).
+- ☐ Реальные запуски на TruthfulQA, сравнение с baseline.
+
+### Фаза 10. Стабилизация и оптимизация
+
+- ☐ Решить проблему mode collapse при vanilla (см. § 1.10): попробовать `llm_epochs_per_round=0`, асимметрию фаз (wm >> ac), warmup OMI.
+- ☐ Memory carry-over: либо починить `encode_state` чтобы `h` пропагировался через WM (как в RSSM), либо явно зафиксировать reset как design choice в § 1.7 (сейчас второе).
+- ☐ Per-round диагностика: histogram использования cell, output-quality агрегаты (длина / repetition / vocab diversity) — см. обсуждение логирования.
+- ☐ Алерт при `|llm.omi_score| < 1e-3` (индикатор «мёртвого critic'а»).
