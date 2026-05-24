@@ -23,6 +23,9 @@ class ReplayBuffer:
     def add(self, trace: EpisodeTrace) -> None:
         self._buffer.append(trace)
 
+    def clear(self) -> None:
+        self._buffer.clear()
+
     def sample(self, batch_size: int) -> list[EpisodeTrace]:
         if batch_size < 1:
             raise ValueError(f"batch_size must be >= 1, got {batch_size}")

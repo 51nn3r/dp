@@ -391,8 +391,8 @@ class DreamerTrainer:
         return self.train_round([trace])
 
     def train_round(self, new_traces: list) -> dict:
-        # phi for new traces is cached on the EpisodeTrace at add-time so we
-        # don't recompute counterfactual rollouts on every inner mini-batch sample
+        # train on fresh traces only — drop stale phi from prior rounds
+        self.replay_buffer.clear()
         annotated_new = self._annotate_with_phi(new_traces)
         for t in annotated_new:
             self.replay_buffer.add(t)

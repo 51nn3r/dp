@@ -435,17 +435,15 @@ def execute_scenarios(query, scenarios, planner_llm, result_llm, actor, env, sco
 
 ### 1.13. Training step (fitted iteration, с 2026-05-24)
 
-Внешний цикл — раунды (`n_rounds`). Каждый раунд = (1) собираем `rollouts_per_tick` свежих trace'ов, (2) аннотируем phi один раз при добавлении в replay, (3) WM / AC / LLM фазы крутят честные эпохи по всему replay'у.
+Внешний цикл — раунды (`n_rounds`). Каждый раунд = (1) **чистим replay**, (2) собираем `rollouts_per_tick` свежих trace'ов и аннотируем phi, (3) WM / AC / LLM фазы крутят `*_epochs_per_round` честных эпох ровно по этим свежим trace'ам. Старые phi-аннотации из прошлых раундов выбрасываются.
 
 ```python
 def DreamerTrainer.train_round(new_traces):
-    # 1. phi для новых traces — один раз, при add (cached on EpisodeTrace.phi)
-    annotated_new = []
+    # 1. clear replay → train on fresh only
+    replay_buffer.clear()
     for trace in new_traces:
         phi = shapley_target_builder.build(trace)                       # tensor[T]
-        annotated_new.append(trace.with_phi(phi))
-    for trace in annotated_new:
-        replay_buffer.add(trace)
+        replay_buffer.add(trace.with_phi(phi))
 
     if len(replay_buffer) < batch_size:
         return
@@ -518,7 +516,7 @@ clip_grad_norm_ + llm_opt.step()
 - `wm/ac/llm_epochs_per_round`: 1..2 (cap 3) — больше «честных» проходов = больше время; для Shapley conditions держим 2 потому что phi дорогие, хочется выжать больше use из каждого аннотированного trace.
 - `replay_capacity`: `rollouts_per_tick × n_rounds + headroom`
 
-**Phi caching.** Phi новых traces считается один раз — в момент `_annotate_with_phi` при add в replay. Старые traces в буфере уже носят свой phi на `EpisodeTrace.phi`. На каждом mini-batch sample мы НЕ пересчитываем counterfactual rollouts — это критично для производительности (один Shapley counter-rollout ≈ T × LLM_calls).
+**Phi caching.** Phi новых traces считается один раз — в момент `_annotate_with_phi` при add в replay. Внутри одного раунда phi-аннотированный trace переиспользуется `*_epochs_per_round` раз (по умолчанию 2). На следующем раунде буфер чистится, и старые phi теряются.
 
 Среда участвует **только** в шаге 1 (Shapley scenarios при add) и в inference (real rollout перед раундом).
 
