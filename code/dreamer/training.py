@@ -4,7 +4,7 @@ import random
 import torch
 from torch.nn import functional as F
 
-from settings import AC_EPOCHS_FORMULA_A, AC_EPOCHS_FORMULA_B, AC_EPOCHS_MAX
+from settings import PHASE_EPOCHS_FORMULA_A, PHASE_EPOCHS_FORMULA_B, PHASE_EPOCHS_MAX
 
 from dreamer.action_scenario_executor import SequentialActionScenarioExecutor
 from dreamer.actor import Actor
@@ -403,19 +403,21 @@ class DreamerTrainer:
 
         round_idx = self._round_counter
         self._round_counter += 1
-        ac_epochs = self._ac_epochs_for_round(round_idx)
+        wm_epochs = self._phase_epochs_for_round(round_idx, self.wm_epochs_per_round)
+        ac_epochs = self._phase_epochs_for_round(round_idx, self.ac_epochs_per_round)
         metrics: dict = {
             "rollout_score": annotated_new[-1].final_score if annotated_new else None,
             "n_new_traces": len(annotated_new),
+            "wm_epochs_scheduled": wm_epochs,
             "ac_epochs_scheduled": ac_epochs,
         }
         if len(self.replay_buffer) < self.batch_size:
             metrics["skipped"] = True
             return metrics
 
-        if self.wm_epochs_per_round > 0:
+        if wm_epochs > 0:
             metrics["world_model"] = self._run_phase(
-                "WM", self.wm_epochs_per_round, self._wm_step,
+                "WM", wm_epochs, self._wm_step,
             )
 
         if ac_epochs > 0:
@@ -430,17 +432,18 @@ class DreamerTrainer:
 
         return metrics
 
-    def _ac_epochs_for_round(self, round_idx: int) -> int:
+    def _phase_epochs_for_round(self, round_idx: int, base: int) -> int:
         # warmup schedule: round 0 → MAX, then 1 + B/log(round_idx+1), capped at MAX
-        if self.ac_epochs_per_round <= 0:
+        # base <= 0 disables the phase regardless of schedule
+        if base <= 0:
             return 0
 
         if round_idx <= 0:
-            return AC_EPOCHS_MAX
+            return PHASE_EPOCHS_MAX
 
-        scheduled = AC_EPOCHS_FORMULA_A + AC_EPOCHS_FORMULA_B / math.log(round_idx + 1)
+        scheduled = PHASE_EPOCHS_FORMULA_A + PHASE_EPOCHS_FORMULA_B / math.log(round_idx + 1)
 
-        return max(1, min(AC_EPOCHS_MAX, int(round(scheduled))))
+        return max(1, min(PHASE_EPOCHS_MAX, int(round(scheduled))))
 
     def _annotate_with_phi(self, traces: list) -> list:
         if not traces or self.shapley_target_builder is None:

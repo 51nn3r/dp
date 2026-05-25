@@ -5,7 +5,9 @@ TEXT_FEATURE_DIM = 8
 PHI_PENALTY_COEF = 0.2
 PHI_PENALTY_LOG_OFFSET = 1
 
-# actor-critic epochs per round = A + B / log(round_idx + 1), capped at MAX (round 0 → MAX)
-AC_EPOCHS_FORMULA_A = 1
-AC_EPOCHS_FORMULA_B = 4
-AC_EPOCHS_MAX = 10
+# WM and AC epochs per round share a warmup schedule:
+#   epochs(n) = clamp(round(A + B / log(n+1)), 1, MAX); round 0 → MAX
+# LLM phase keeps the fixed value from CONFIG (no schedule).
+PHASE_EPOCHS_FORMULA_A = 1
+PHASE_EPOCHS_FORMULA_B = 4
+PHASE_EPOCHS_MAX = 5
