@@ -32,27 +32,6 @@ class QAPlannerPromptBuilder:
         )
 
 
-class QAActorPromptBuilder:
-    def __init__(self, max_steps: int = 6):
-        self.max_steps = max_steps
-
-    def build(self, state: State, plan_text: str) -> str:
-        n = len(state.cells)
-        steps_left = self.max_steps - state.step_idx
-        return (
-            f"{_GAME_FRAME}\n"
-            "You are in the action-selection phase. Pick the cell index to save this step's result into. "
-            f"Reply with a single integer in [0, {n}).\n"
-            "\n"
-            f"Task: {state.query}\n"
-            f"Steps left: {steps_left}\n"
-            "Scratchpad:\n"
-            f"{_format_slots(state.cells)}\n"
-            f"Plan: {plan_text}\n"
-            "Cell:"
-        )
-
-
 class QAResultPromptBuilder:
     def __init__(self, max_steps: int = 6):
         self.max_steps = max_steps

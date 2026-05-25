@@ -111,6 +111,10 @@ class LatentSpace(nn.Module):
         # one_hot(cell_idx) → Linear(C, D) → [1, D]; identifies which cell was chosen
         raise NotImplementedError
 
+    def encode_plan_text(self, plan_text: str) -> torch.Tensor:
+        # bare plan_text → [plan_steps, D] for rollout-time neural actor
+        raise NotImplementedError
+
     def encode_step(self, step: StepTrace) -> LatentStep:
         raise NotImplementedError
 

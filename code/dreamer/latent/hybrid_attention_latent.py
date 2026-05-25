@@ -198,6 +198,16 @@ class HybridAttentionLatentSpace(LatentSpace):
 
         return self.cell_indicator_proj(one_hot).unsqueeze(0)
 
+    def encode_plan_text(self, plan_text: str) -> torch.Tensor:
+        tokens, _ = self.window_item_encoder.encode(
+            text=plan_text or "",
+            item_type=PLAN,
+            window_spec=self.plan_spec,
+            cell_idx=None,
+        )
+
+        return tokens
+
     def encode_state(self, state: State, plan_text: str | None = None) -> LatentState:
         device = self._device()
 

@@ -32,27 +32,6 @@ class PlannerPromptBuilder:
         )
 
 
-class ActorPromptBuilder:
-    def __init__(self, max_steps: int = 4):
-        self.max_steps = max_steps
-
-    def build(self, state: State, plan_text: str) -> str:
-        n = len(state.cells)
-        steps_left = self.max_steps - state.step_idx
-        return (
-            f"You solve arithmetic with a scratchpad of {n} slots.\n"
-            "Pick the slot to write the next intermediate value into. "
-            f"Reply with a single integer in [0, {n}).\n"
-            "\n"
-            f"Problem: {state.query}\n"
-            f"Steps left: {steps_left}\n"
-            "Scratchpad:\n"
-            f"{_format_slots(state.cells)}\n"
-            f"Next step: {plan_text}\n"
-            "Slot:"
-        )
-
-
 class ResultPromptBuilder:
     def __init__(self, max_steps: int = 4):
         self.max_steps = max_steps
