@@ -115,3 +115,12 @@ same-model questions go only to the routed expert (per-expert loop, no E-fold co
 from the acting head (V's losses do not move what the system does through it); same on router/write refuses to run.
 Checks: --check passed (node 0's factor = the experts' verifier answer, V's losses reach the experts' weights, rel
 targets scale-free, every new mode runs), py310_check 0 problems, 555 jobs, no duplicate names.
+
+## Part 2, remaining results (old targets, --tau_mode range; complete 584/584)
+- P3 full (router + experts + writer + V learn): all ~0.2 (chance), rl too. Not met.
+- P4 MoE ops8 (router + experts learn): vmax 1.0 with bn2 for E = 1 / 4 / 16 (3/3), goal 1.0 / 1.0 / 0.92; phi 0.29-0.49.
+  Router (fixed experts): vmax 1.0 (bn2, goal on chain3; bn2 on tree3, goal 0.98); phi 0.99 chain3, 0.86 / 0.25 tree3.
+  Writer: vmax 1.0 on tree3 and tree7 with every learned V (endtd too) by step 100-200; phi / phid 0.15-0.52. Met for vmax.
+- P1 vdiag: verifier AUC at write time 0.93-0.98 (chain3, tree3), 0.92-0.95 (chain5), 0.79-0.94 (tree7); success AUC
+  after the first step 0.48-0.59 (criterion 0.9 not met; later steps' noise dominates). The lowest phi points at a
+  wrong step in 0.15-0.74 of failed episodes. endtd weakest everywhere.
