@@ -136,3 +136,7 @@ targets scale-free, every new mode runs), py310_check 0 problems, 555 jobs, no d
   nodes 1.0 from step 1000 to the end, targets right 0.89-0.95 at every node.
 - phi with a learned V (same, chain3) is a separate failure: targets confident (max prob 0.83) but right only 0.37-0.58.
 - Queue cells4.sh -> runs/cells4: the part 3 job list (555) after the fix.
+- cells4 first pull (137/555): the collapse is gone. vmax without oracle: chain3, chain5, tree3 = 1.0 with bn2, goal,
+  same, same_im (3/3; chain5 goal 0.991); S1 chain5 q 0.2 also 1.0. Steps to all nodes >= 0.9: same_im 300-400, same
+  300-400, bn2 500, goal 600 (S2 supported; S3 same_im vs same: at most 100 steps faster). Bellman off: no difference
+  (B1 null). phi with any learned V still ~0.2; endtd still fails.
