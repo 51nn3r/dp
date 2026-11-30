@@ -16,10 +16,18 @@ learn       registers without oracles (and with them as ceilings): the experimen
                     same verifier, and success = product over nodes of the verifier, taken in expectation over the
                     predicted value for nodes not yet written (an imagined step); Bellman consistency over steps
               endtd learned P(success | state) with Bellman consistency over steps
+              same  the author's "V is the same model, other input and output": the MoE's own experts answer V's
+                    questions (MoE2: a question flag, argument status and step offset added to the expert input;
+                    verifier logits and a "this node will end right" logit added to its output); V = product over
+                    nodes as bn2; trained by the same losses, which reach the experts' shared weights
+              same_im  same, and a node whose arguments are ready is scored by the verifier in expectation over the
+                    experts' own acting distribution (the system imagines its next step with itself)
             --corrupt q: during training each step's value is replaced by a wrong one with chance q (errors
             upstream); corrupted steps give no targets. Writer scores: vmax, phi, phid (Shapley gain: the new
             content's value minus the overwritten content's value). Curriculum on the number of active nodes for
             chains and trees.
+            --tau_mode rel (part 3 fix): the target's floor on the score spread is relative to the best candidate's
+            V of the next state, so targets do not soften when V is small (part 2: they did, and learning collapsed).
 vdiag       quality of the learned V's (no oracle) on a noisy oracle system, labels fixed (local correctness at
             write time)
   python cells2.py --check            CPU, seconds: DP, Shapley tables vs brute force, every mode for a few steps
@@ -258,8 +266,9 @@ def exp_graph(args, log, dev, gen):
                 jidx = joint_index(G, ja.view(-1, G.agents)).view(R, G.A[i])
                 nx = G.next[s[:, None], jidx]                                    # (R, A_i, O)
                 pr = G.prob[s[:, None], jidx]
+                sv = (pr * Vk[t + 1][nx]).sum(-1)                                # expected V of the next state
                 if arm == "vmax":
-                    sc = (pr * Vk[t + 1][nx]).sum(-1)
+                    sc = sv
                 else:
                     c = cell_of[i][cand]                                         # (A_i,)
                     cc = c.clamp(min=0)[None, :, None].expand_as(nx)
@@ -268,7 +277,7 @@ def exp_graph(args, log, dev, gen):
                     if arm.startswith("phid"):
                         sc = sc - phi[t + 1][s[:, None].expand(-1, G.A[i]), c.clamp(min=0)[None].expand(R, -1)]
                     sc = torch.where((c < 0)[None], torch.zeros_like(sc), sc)
-                q = C.target(sc, args)
+                q = target2(sc, args, sv.max(-1).values)
                 losses.append(-(q * lgg[i].log_softmax(-1)).sum(-1).mean())
             with torch.no_grad():
                 j = joint_index(G, acts)
@@ -388,6 +397,119 @@ class VGoal(VBN2):
         return (logf, dyn) if with_dyn else logf
 
 
+def target2(scores, args, vref=None):
+    """Soft target over candidates (R, C). --tau_mode rel: as range (scores divided by their spread), but the floor
+    on the spread is --tau_floor times vref (R,), the best candidate's V of the next state (default: the scores'
+    max, right for vmax), at least --v_floor; so a small V does not soften the target. Other modes: cells.target."""
+    if args.tau_mode != "rel":
+        return C.target(scores, args)
+    ref = (scores.max(-1).values if vref is None else vref).clamp(min=args.v_floor)
+    spread = (scores.max(-1).values - scores.min(-1).values).clamp(min=1e-12)
+    spread = torch.maximum(spread, args.tau_floor * ref)
+    return (scores / spread[:, None] / args.tau).softmax(-1)
+
+
+SAME = ("same", "same_im")
+
+
+class MoE2(C.MoE):
+    """The MoE whose experts also answer V's questions. Expert input: the step input (op, a, b) plus extras (zeros
+    when acting): [judge flag, future flag, status of a and b (present / later / destroyed), node offset from the
+    current step]. Expert output: [P acting logits | P verifier logits: value v is the right result | 1 logit: this
+    node will end right]. The router sees the step input only."""
+
+    def __init__(self, W, E, width=128):
+        din = W.O + 1 + 2 * (W.P + 1)
+        self.extra = 2 + 6 + 2 * W.N + 1
+        super().__init__(din + self.extra, E, 2 * W.P + 1, width)
+        self.router = nn.Sequential(nn.Linear(din, width), nn.GELU(), nn.Linear(width, E))
+        self.din, self.P = din, W.P
+
+    def experts(self, x):
+        """Acting: (R, din) -> (R, E, P)."""
+        full = torch.cat([x, x.new_zeros(x.shape[0], self.extra)], -1)
+        return super().experts(full)[..., :self.P]
+
+    def routed(self, xfull, e):
+        """(M, din + extra), expert ids (M,) -> (M, 2P + 1): only the routed expert computes."""
+        out = xfull.new_zeros(xfull.shape[0], self.w3.shape[-1])
+        for j in torch.unique(e).tolist():
+            m = e == j
+            h = F.gelu(xfull[m] @ self.w1[j] + self.b1[j])
+            h = F.gelu(h @ self.w2[j] + self.b2[j])
+            out[m] = h @ self.w3[j] + self.b3[j]
+        return out
+
+
+class VSame(nn.Module):
+    """V asked of the system's own MoE2 (the author's real-1+ analogue: the same model, another input and output).
+    Per active node: written with its arguments present -> the routed expert's verifier answer for its value;
+    written with an argument destroyed -> 1 (as bn2); otherwise the expert's 'will end right' answer, or with
+    imagine, for a node whose arguments are ready, the verifier in expectation over the expert's own acting
+    distribution (detached: V's losses do not move the acting head through this term). Product over nodes."""
+
+    def __init__(self, W, moe, oracle_route, imagine):
+        super().__init__()
+        self.W, self.moe, self.oracle_route, self.imagine = W, moe, oracle_route, imagine
+
+    def route(self, x):
+        if self.oracle_route:
+            return x[:, :self.W.O + 1].argmax(-1).clamp(max=self.moe.E - 1)
+        return self.moe.router(x).argmax(-1)
+
+    def step_x(self, o, a, b):
+        W = self.W
+        return torch.cat([F.one_hot(o, W.O + 1), F.one_hot(a, W.P + 1), F.one_hot(b, W.P + 1)], -1).float()
+
+    def judge_extra(self, M, dev):
+        z = torch.zeros(M, self.moe.extra, device=dev)
+        z[:, 0] = 1
+        return z
+
+    def ver(self, o, a, b):
+        """Verifier logits (R, P) for the tuples (o, a, b)."""
+        x = self.step_x(o, a, b)
+        out = self.moe.routed(torch.cat([x, self.judge_extra(len(x), x.device)], -1), self.route(x))
+        return out[:, self.W.P:2 * self.W.P]
+
+    def log_factors(self, val, tag, op, t):
+        W = self.W
+        R, N = op.shape
+        dev = val.device
+        _, nv, av, st = node_local(W, val, tag, op, t)
+        active = (op < W.O).flatten()
+        written = (nv < W.P).flatten()
+        args_ok = (st == 0).all(-1).flatten()
+        x = self.step_x(op, av[..., 0], av[..., 1]).view(R * N, -1)
+        rel = ((torch.arange(N, device=dev)[None] - t[:, None]).clamp(-N, N) + N).flatten()
+        stf = st.view(R * N, 2)
+        e = self.route(x)
+        logf = torch.zeros(R * N, device=dev)
+        judge = active & written & args_ok
+        imag = active & ~written & args_ok & self.imagine
+        fut = active & ~written & ~imag
+        if judge.any() or imag.any():
+            m = judge | imag
+            out = self.moe.routed(torch.cat([x[m], self.judge_extra(int(m.sum()), dev)], -1), e[m])
+            ver = F.logsigmoid(out[:, W.P:2 * W.P])
+            lv = ver.gather(1, nv.flatten()[m].clamp(max=W.P - 1)[:, None]).squeeze(1)
+            if imag.any():
+                act = self.moe.routed(torch.cat([x[m], x.new_zeros(int(m.sum()), self.moe.extra)], -1), e[m])
+                li = torch.logsumexp(act[:, :W.P].log_softmax(-1).detach() + ver, -1)
+                lv = torch.where(imag[m], li, lv)
+            logf = logf.index_put((m.nonzero().squeeze(1),), lv)
+        if fut.any():
+            ex = torch.cat([torch.zeros(int(fut.sum()), 1, device=dev), torch.ones(int(fut.sum()), 1, device=dev),
+                            F.one_hot(stf[fut, 0], 3).float(), F.one_hot(stf[fut, 1], 3).float(),
+                            F.one_hot(rel[fut], 2 * N + 1).float()], -1)
+            out = self.moe.routed(torch.cat([x[fut], ex], -1), e[fut])
+            logf = logf.index_put((fut.nonzero().squeeze(1),), F.logsigmoid(out[:, 2 * W.P]))
+        return logf.view(R, N)
+
+    def forward(self, val, tag, op, t, truth=None):
+        return self.log_factors(val, tag, op, t).sum(1).exp()
+
+
 def v_losses(Vm, kind, W, recs, fval, ftag, op, success, n_act, bellman):
     """Losses of a learned V from one batch of episodes (no oracle): MIL on write-time tuples, MC and Bellman over
     steps, hindsight predictive heads (goal)."""
@@ -501,15 +623,22 @@ def exp_learn(args, W, log, dev, gen):
     md = C.modes(exp)
     E = args.experts if exp in ("moe", "full") else (2 * W.O if exp == "router" else W.O)
     din = W.O + 1 + 2 * (W.P + 1)
-    moe = C.MoE(din, E, W.P).to(dev)
+    same = args.V in SAME and args.arm == "score"
+    if same and exp in ("router", "write"):
+        raise SystemExit("--V same / same_im: V is asked of the learned experts, so --exp2 experts, full or moe")
+    moe = (MoE2(W, E) if same else C.MoE(din, E, W.P)).to(dev)
     fixed = C.Fixed(W, E, args.seed) if exp in ("router", "write") else None
     writer = C.Writer(W).to(dev) if md["write_mode"] == "learn" else None
-    vlearn = make_learned_v(args.V, W) if args.arm == "score" else None
+    if same:
+        vlearn = VSame(W, moe, md["oracle_route"], args.V == "same_im")
+    else:
+        vlearn = make_learned_v(args.V, W) if args.arm == "score" else None
     vlearn = vlearn.to(dev) if vlearn is not None else None
     V = C.make_v(args.V, W, vlearn) if args.V in ("glob", "loc") else vlearn
     params = list(moe.parameters()) + (list(writer.parameters()) if writer is not None else [])
     opt = torch.optim.Adam(params, lr=args.lr)
-    vopt = torch.optim.Adam(vlearn.parameters(), lr=args.v_lr) if vlearn is not None else None
+    # same model: one optimizer for the shared weights (V's steps and the learners' steps move the same experts)
+    vopt = opt if same else (torch.optim.Adam(vlearn.parameters(), lr=args.v_lr) if vlearn is not None else None)
     curr = args.curriculum
     n_act = 1 if curr else W.N
     learn_router = exp in ("router", "full", "moe")
@@ -544,7 +673,7 @@ def exp_learn(args, W, log, dev, gen):
                 for _ in range(args.v_steps):
                     b = vbuf[int(torch.randint(0, len(vbuf), (1,), generator=gen, device=dev))]
                     vloss, vout = v_losses(vlearn, args.V, W, b[0], b[2], b[3], b[4], b[1], b[5], args.bellman)
-                    vopt.zero_grad()
+                    vopt.zero_grad(set_to_none=True)
                     vloss.backward()
                     torch.nn.utils.clip_grad_norm_(vlearn.parameters(), 1.0)
                     vopt.step()
@@ -575,22 +704,27 @@ def exp_learn(args, W, log, dev, gen):
                             sc = C.candidate_scores(W, V, r["val"], r["tag"], tasks["op"], tasks["truth"], kn, r["c"],
                                                     tagw, allv, args.score, args.players, args.mask, gen,
                                                     budget=args.budget)
+                            # --tau_mode rel: the reference is the best candidate value's V of the next state
+                            vref = sc.max(-1).values if args.score == "vmax" else None
+                            if args.score != "vmax" and args.tau_mode == "rel":
+                                vref = C.candidate_scores(W, V, r["val"], r["tag"], tasks["op"], tasks["truth"], kn,
+                                                          r["c"], tagw, allv, "vmax").max(-1).values
                         if learn_experts:
                             lg = moe.experts(r["x"])[torch.arange(R, device=dev), r["e"]]
-                            q = C.target(sc, args)
+                            q = target2(sc, args, vref)
                             losses.append(-(q * lg.log_softmax(-1)).sum(-1)[keep].mean())
                         if learn_router:
                             ev = r["all_lg"].argmax(-1)
-                            qr = C.target(sc.gather(1, ev), args)
+                            qr = target2(sc.gather(1, ev), args, vref)
                             rl_ = moe.router(r["x"])
                             losses.append(-(qr * rl_.log_softmax(-1)).sum(-1)[keep].mean())
                             frac = F.one_hot(r["e"], E).float().mean(0)
                             losses.append(args.balance * E * (frac * rl_.softmax(-1).mean(0)).sum())
                     if learn_writer:
                         with torch.no_grad():
-                            ws = writer_scores(W, V, r, tasks, args, gen)
+                            ws, wref = writer_scores(W, V, r, tasks, args, gen)
                         wl = writer(r["val"], r["tag"], tasks["op"], r["k"])
-                        losses.append(-(C.target(ws, args) * wl.log_softmax(-1)).sum(-1).mean())
+                        losses.append(-(target2(ws, args, wref) * wl.log_softmax(-1)).sum(-1).mean())
             if losses:
                 loss = sum(losses) / len(losses)
                 if torch.isfinite(loss):
@@ -623,18 +757,21 @@ def exp_learn(args, W, log, dev, gen):
 
 def writer_scores(W, V, r, tasks, args, gen):
     """Score of writing the step's value into each cell: vmax (V of the next state), phi (Shapley value of the new
-    content), phid (Shapley gain: the new content's value minus the overwritten content's value)."""
+    content), phid (Shapley gain: the new content's value minus the overwritten content's value). Returns the
+    scores (R, K) and the best cell's V of the next state (R,) (None unless needed)."""
     R = r["val"].shape[0]
     K = W.K
     dev = r["val"].device
     tagw = W.n_in + r["k"]
     kn = r["k"] + 1
-    out = []
+    out, vs = [], []
     for j in range(K):
         cell = torch.full((R,), j, dtype=torch.long, device=dev)
+        if args.write_score == "vmax" or args.tau_mode == "rel":
+            vs.append(C.candidate_scores(W, V, r["val"], r["tag"], tasks["op"], tasks["truth"], kn, cell, tagw,
+                                         r["v"][:, None], "vmax")[:, 0])
         if args.write_score == "vmax":
-            out.append(C.candidate_scores(W, V, r["val"], r["tag"], tasks["op"], tasks["truth"], kn, cell, tagw,
-                                          r["v"][:, None], "vmax")[:, 0])
+            out.append(vs[-1])
             continue
         # players: all cells (the overwritten content may be an input or nothing, so no argument scope)
         new = C.candidate_scores(W, V, r["val"], r["tag"], tasks["op"], tasks["truth"], kn, cell, tagw,
@@ -645,7 +782,8 @@ def writer_scores(W, V, r, tasks, args, gen):
                                      budget=args.budget)[:, 0]
             new = new - old
         out.append(new)
-    return torch.stack(out, 1)
+    # second value: the reference V for --tau_mode rel (the best cell's V of the next state)
+    return torch.stack(out, 1), (torch.stack(vs, 1).max(1).values if vs else None)
 
 
 def v_quality(W, V, args, moe, writer, fixed, dev, n_act, md):
@@ -795,7 +933,7 @@ def check():
     for arm in ("vmax", "phi-zero", "phid-random"):
         for agents in (1, 2):
             args = parse(["--exp2", "graph", "--g_arm", arm, "--g_agents", str(agents), "--g_cells", "6",
-                          "--updates", "3", "--batch", "32", "--eval_every", "2"])
+                          "--updates", "3", "--batch", "32", "--eval_every", "2", "--tau_mode", "rel"])
             r = exp_graph(args, log, dev, gen)
             print(f"check graph {arm} agents {agents}: ratio {r['ratio']:.3f}")
     # registers
@@ -811,12 +949,43 @@ def check():
         v = Vm(recs[1]["val"], recs[1]["tag"], tasks["op"], recs[1]["k"])
         assert v.shape == (16,) and torch.isfinite(v).all() and (v >= 0).all() and (v <= 1).all()
     print("check: learned V's (bn2, goal, endtd) give probabilities and gradients")
+    # same model: V asked of the MoE's own experts
+    for kind in SAME:
+        W = C.World(7, 3, "chain", 3, 2, dev)
+        moe = MoE2(W, 3)
+        Vm = VSame(W, moe, True, kind == "same_im")
+        tasks = W.tasks(16, gen, 3)
+        args = parse([])
+        recs, success, fval, ftag = rollout2(W, tasks, args, moe, None, None, gen, oracle_route=True)
+        lf = Vm.log_factors(recs[1]["val"], recs[1]["tag"], tasks["op"], recs[1]["k"])
+        r0 = recs[0]
+        want = F.logsigmoid(Vm.ver(r0["o"], r0["a"][:, 0], r0["a"][:, 1]).gather(1, r0["v"][:, None]).squeeze(1))
+        assert torch.allclose(lf[:, 0], want, atol=1e-5), "node 0's factor = the verifier answer for its value"
+        loss, _ = v_losses(Vm, kind, W, recs, fval, ftag, tasks["op"], success, 3, 0.5)
+        loss.backward()
+        assert moe.w1.grad is not None and moe.w1.grad.abs().sum() > 0, "V's losses reach the experts"
+        v = Vm(fval, ftag, tasks["op"], torch.full((16,), 3, dtype=torch.long))
+        assert v.shape == (16,) and torch.isfinite(v).all() and (v >= 0).all() and (v <= 1).all()
+    print("check: same-model V (same, same_im): factors = the experts' verifier answers, gradients reach the experts")
+    # relative targets: scaling all scores by c leaves the target unchanged; range mode softens it
+    a_rel, a_rng = parse(["--tau_mode", "rel"]), parse(["--tau_mode", "range"])
+    sc = torch.tensor([[0.8, 0.1, 0.0]])
+    assert torch.allclose(target2(sc, a_rel), target2(sc * 0.01, a_rel), atol=1e-6)
+    assert target2(sc * 0.01, a_rng)[0, 0] < 0.9 < target2(sc * 0.01, a_rel)[0, 0]
+    assert torch.allclose(target2(torch.zeros(1, 3), a_rel), torch.full((1, 3), 1 / 3))
+    print("check: --tau_mode rel targets do not depend on the scale of V")
     for exp2, extra in (("experts", ["--V", "goal", "--score", "phi"]), ("experts", ["--V", "bn2", "--score", "vmax",
                                                                                       "--corrupt", "0.3"]),
                         ("experts", ["--V", "glob", "--corrupt", "0.3"]), ("router", ["--V", "bn2"]),
                         ("write", ["--V", "goal", "--write_score", "phid"]), ("write", ["--V", "bn2", "--write_score", "phi"]),
                         ("full", ["--V", "goal"]), ("moe", ["--V", "bn2", "--ops", "5", "--experts", "4"]),
-                        ("experts", ["--arm", "rl"]), ("experts", ["--arm", "backprop"]), ("vdiag", [])):
+                        ("experts", ["--arm", "rl"]), ("experts", ["--arm", "backprop"]), ("vdiag", []),
+                        ("experts", ["--V", "same", "--score", "phi", "--tau_mode", "rel"]),
+                        ("experts", ["--V", "same_im", "--score", "vmax", "--tau_mode", "rel", "--corrupt", "0.3"]),
+                        ("moe", ["--V", "same_im", "--ops", "5", "--experts", "4", "--tau_mode", "rel"]),
+                        ("full", ["--V", "same", "--score", "vmax", "--tau_mode", "rel"]),
+                        ("write", ["--V", "bn2", "--write_score", "phid", "--tau_mode", "rel"]),
+                        ("router", ["--V", "goal", "--tau_mode", "rel"])):
         args = parse(["--exp2", exp2, "--updates", "3", "--batch", "16", "--test", "32", "--eval_every", "2",
                       "--log_every", "1", "--nodes", "3"] + extra)
         W = C.World(args.P, args.ops, args.program, args.nodes, args.scratch, dev)
@@ -853,7 +1022,7 @@ def parse(argv=None):
     p.add_argument("--scratch", type=int, default=2)
     p.add_argument("--experts", type=int, default=6)
     p.add_argument("--arm", choices=["score", "rl", "backprop"], default="score")
-    p.add_argument("--V", choices=["glob", "loc", "endtd", "bn2", "goal"], default="goal")
+    p.add_argument("--V", choices=["glob", "loc", "endtd", "bn2", "goal", "same", "same_im"], default="goal")
     p.add_argument("--score", choices=["phi", "vmax"], default="phi")
     p.add_argument("--write_score", choices=["vmax", "phi", "phid"], default="vmax")
     p.add_argument("--players", choices=["all", "scope"], default="all")
@@ -861,8 +1030,10 @@ def parse(argv=None):
     p.add_argument("--corrupt", type=float, default=0.0)
     p.add_argument("--bellman", type=float, default=1.0, help="weight of the Bellman consistency over steps")
     p.add_argument("--tau", type=float, default=0.1)
-    p.add_argument("--tau_mode", choices=["range", "abs"], default="range")
+    p.add_argument("--tau_mode", choices=["range", "abs", "rel"], default="range",
+                   help="range: scores / max(spread, tau_floor) (part 2); rel: floor relative to the best V (part 3)")
     p.add_argument("--tau_floor", type=float, default=0.05)
+    p.add_argument("--v_floor", type=float, default=1e-3, help="rel: the reference V is at least this")
     p.add_argument("--balance", type=float, default=0.01)
     p.add_argument("--eps", type=float, default=0.2)
     p.add_argument("--eps_w", type=float, default=0.05)

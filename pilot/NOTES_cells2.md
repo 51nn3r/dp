@@ -88,3 +88,30 @@ above.
 - S1 (oracle V, corruption q = 0 / 0.2 / 0.4): glob: phi = vmax (step 200); loc: phi 300-400 vs vmax 200. Shapley
   nowhere faster. The predicted damage of a global V after upstream errors is not visible at this resolution.
 - B1 Bellman: no difference (both collapse on chain5; same steps before). D1 goal vs bn2: same speed so far.
+
+## Part 3 (2026-11-30, after the first pull): fixed targets, V as the same model. Queue cells3.sh -> runs/cells3 (555 jobs)
+Changes (code: cells2.py; the old default stays, part 3 passes --tau_mode rel):
+- --tau_mode rel: the target's floor on the score spread is tau_floor x the best candidate's V of the next state (at
+  least v_floor 1e-3), not an absolute 0.05; scaling V by a constant leaves the target unchanged (checked).
+- V same (the author's: "V is the same model with another input and output", the real-1+ analogue of DBM): the MoE's
+  own experts answer V's questions. Expert input + [judge flag, future flag, argument status, node offset] (zeros when
+  acting); output + [P verifier logits, 1 "will end right" logit]. A question goes to the expert the router (or the
+  oracle route) picks for that node. V = product over nodes as bn2, trained by the same losses; one optimizer, so V's
+  steps and the learners' steps move the same weights. same_im: a node with ready arguments is scored by the verifier
+  in expectation over the expert's own acting distribution (the system imagines its next step with itself; Dreamer
+  without a separate world model). Not used for router/write (their experts are fixed tables).
+- Quick check (CPU, chain3, vmax, rel, batch 128, 400 updates, one seed): same 0.94 on all 3 nodes, same_im 0.93,
+  bn2 0.27 (V AUC at 1 node: 0.998 / 0.998 / 0.985). A smoke signal only.
+Hypotheses and criteria (fixed before the run):
+- F1 rel targets stop the collapse: chain5 experts with goal or bn2 + vmax keep all 5 nodes >= 0.9 to the end on
+  >= 2/3 seeds; phi with a learned V reaches >= 0.9 on chain3 and tree3. If not, the next suspect: a written node whose
+  argument is erased counts as certain (factor 1), so the success likelihood pushes the visible factors down.
+- S2 same-model V: same or same_im reaches all nodes >= 0.9 in fewer steps than bn2 (same structure, own network) on
+  chain3, chain5 and tree3 (2/3 seeds), and on the MoE (ops8, E = 16) its final success >= bn2's.
+- S3 imagining with itself: same_im needs fewer steps than same.
+- S1, B1, P1-P4 again with the fixed targets (criteria as above).
+Review: the fix changes only the targets' floor (one cause tested at a time; the factor-1 issue is left on purpose);
+same-model questions go only to the routed expert (per-expert loop, no E-fold cost); the imagined term is detached
+from the acting head (V's losses do not move what the system does through it); same on router/write refuses to run.
+Checks: --check passed (node 0's factor = the experts' verifier answer, V's losses reach the experts' weights, rel
+targets scale-free, every new mode runs), py310_check 0 problems, 555 jobs, no duplicate names.
