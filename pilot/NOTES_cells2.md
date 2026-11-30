@@ -124,3 +124,15 @@ targets scale-free, every new mode runs), py310_check 0 problems, 555 jobs, no d
 - P1 vdiag: verifier AUC at write time 0.93-0.98 (chain3, tree3), 0.92-0.95 (chain5), 0.79-0.94 (tree7); success AUC
   after the first step 0.48-0.59 (criterion 0.9 not met; later steps' noise dominates). The lowest phi points at a
   wrong step in 0.15-0.74 of failed episodes. endtd weakest everywhere.
+
+## Part 3 first results and part 4 (2026-11-30 evening)
+- F1 refuted: rel targets did not stop the chain5 collapse (bn2, goal, same, same_im all ~0.2 at the end).
+- S2 supported so far: same / same_im reach all nodes >= 0.9 at step 300-400 vs bn2 500, goal 600 (chain3, tree3, chain5
+  before its collapse).
+- Real cause (per-node diagnosis of the targets): with no empty cell left the oracle writer put a node over its own
+  argument (chain5 nodes 3-4, tree3 root, tree7 nodes 4-6), so no V could check that node: its targets were uniform
+  (max prob 1/7) or confidently wrong (argmax right 0.15), and the shared per-op experts unlearned. Fixed in
+  cells.py oracle_write (prefer cells not holding the node's argument). CPU check (chain5, bn2, vmax, one seed): all 5
+  nodes 1.0 from step 1000 to the end, targets right 0.89-0.95 at every node.
+- phi with a learned V (same, chain3) is a separate failure: targets confident (max prob 0.83) but right only 0.37-0.58.
+- Queue cells4.sh -> runs/cells4: the part 3 job list (555) after the fix.

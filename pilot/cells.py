@@ -143,12 +143,14 @@ def local_value(W, o, a):
 
 
 def oracle_write(W, val, tag, k: int):
-    """First empty cell; else the first cell holding nothing a later node reads (so the node's own arguments stay
-    visible whenever possible); cell 0 if none (a failure)."""
+    """First empty cell; else the first cell holding nothing a later node reads, preferring one that is not the
+    node's own argument (so a verifier can still check the node; fixed 2026-11-30: before, chain5 nodes 3-4 and
+    tree roots overwrote their own argument); cell 0 if none (a failure)."""
     need = torch.tensor(sorted(W.needed_after[k]) or [-1], device=val.device)
     empty = val == W.EMPTY
     busy = (tag[:, :, None] == need[None, None]).any(-1) & ~empty
-    rank = 2 * empty.float() + (~busy).float()
+    own = (tag[:, :, None] == W.refs[k][None, None]).any(-1) & ~empty
+    rank = 4 * empty.float() + 2 * (~busy).float() + (~own).float()
     return torch.where(rank.max(1).values > 0, rank.argmax(1), torch.zeros_like(rank[:, 0], dtype=torch.long))
 
 
