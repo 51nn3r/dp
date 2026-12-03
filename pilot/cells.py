@@ -45,7 +45,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from refine import Log, code_version
+from runlog import Log, code_version
 
 
 # ------------------------------------------------------------------------------------------------------ world
