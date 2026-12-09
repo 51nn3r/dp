@@ -253,7 +253,7 @@ At all steps of a real trajectory, the critic is trained to predict its actual t
 
 \subsection{Control methods}
 
-To test whether it is specifically the Shapley averaging that helps, it is compared with simpler ways of distributing the credit. All pairwise variants use the same architecture and Equations~\eqref{eq:r-adv-a}--\eqref{eq:r-adv-b}; they differ only in how $\hat\phi_t$ is obtained (Table~\ref{tab:r-controls}).
+To test whether it is specifically the Shapley averaging that helps, it is compared with simpler ways of distributing the credit. All pairwise variants use the same architecture and Equations~\eqref{eq:r-adv-a}--\eqref{eq:r-adv-b}; they differ only in how $\hat\phi_t$ is obtained (Table~\ref{tab:r-controls}). Here $R_A$ and $R_B$ are the rewards of the two trajectories of a pair and $H$ is their length; $(R_A-R_B)/H$ means that the difference of the rewards is split equally among all steps, and $(R_A-R_B)/D$ that it is split equally among the $D$ steps at which the actions of the two trajectories differ.
 
 \begin{table}[ht]
   \centering

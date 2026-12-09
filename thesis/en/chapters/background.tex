@@ -7,7 +7,7 @@ Section~\ref{sec:bg-shapley} introduces Shapley values and the sampling estimato
 Sections~\ref{sec:bg-scar} and~\ref{sec:bg-cscredit} describe the two closest works: Shapley credit for the
 fine-tuning of language models and counterfactual Shapley credit for general reinforcement learning.
 Section~\ref{sec:bg-dreamer} describes world models and the Dreamer family, whose learned model supplies the
-counterfactual evaluations in this thesis. Section~\ref{sec:bg-gap} states the gap the thesis addresses.
+counterfactual evaluations in this thesis. Section~\ref{sec:bg-gap} summarises the chapter.
 
 \section{Reinforcement learning with a terminal reward}\label{sec:bg-terminal}
 
@@ -259,7 +259,7 @@ prediction of the terminal reward from the task and the modified decisions. This
 \paragraph{Model errors.}
 The world model is trained on the agent's trajectories, so its predictions for new combinations of actions can be inaccurate. An error in the predicted reward of a modified trajectory affects the Shapley values. To separate the accuracy of credit assignment from the effectiveness of policy learning, separate experiments compare the Shapley values computed from the model's predictions with the values computed from the actual rewards of the modified trajectories.
 
-\section{Summary and the gap}\label{sec:bg-gap}
+\section{Summary}\label{sec:bg-gap}
 
 Shapley values make it possible to estimate the contribution of each action over different combinations of the other actions. To compute them, one has to define what replaces the actions that are not in the coalition and how the reward of a modified trajectory is evaluated. SCAR uses a reward model trained on human preferences for this, and counterfactual credit uses a simulator of the environment. Dreamer allows the agent's own world model, learned from its experience, to be used instead.
 

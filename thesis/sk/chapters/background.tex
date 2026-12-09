@@ -6,7 +6,7 @@ klasické odpovede na problém prideľovania zásluh, ktorý z toho vyplýva. Č
 hodnoty a odhady vzorkovaním, vďaka ktorým sú použiteľné. Časti~\ref{sec:bg-scar} a~\ref{sec:bg-cscredit} opisujú dve
 najbližšie práce: Shapleyho kredit pri doúčaní jazykových modelov a kontrafaktuálny Shapleyho kredit pre všeobecné
 posilňované učenie. Časť~\ref{sec:bg-dreamer} opisuje modely sveta a rodinu algoritmov Dreamer, ktorých naučený model
-v tejto práci poskytuje kontrafaktuálne vyhodnotenia. Časť~\ref{sec:bg-gap} pomenúva medzeru, ktorú práca rieši.
+v tejto práci poskytuje kontrafaktuálne vyhodnotenia. Časť~\ref{sec:bg-gap} zhŕňa kapitolu.
 
 \section{Posilňované učenie s terminálnou odmenou}\label{sec:bg-terminal}
 
@@ -255,7 +255,7 @@ potom zredukuje na jediné vyhodnotenie: predpoveď terminálnej odmeny modelom 
 \paragraph{Chyby modelu.}
 Model sveta sa učí na trajektóriách agenta, preto jeho predpovede pre nové kombinácie akcií môžu byť nepresné. Chyba v predpovedi odmeny zmenenej trajektórie ovplyvňuje Shapleyho hodnoty. Aby sa presnosť prideľovania kreditu oddelila od účinnosti učenia politiky, v samostatných experimentoch sa Shapleyho hodnoty vypočítané z predpovedí modelu porovnávajú s hodnotami vypočítanými zo skutočných odmien zmenených trajektórií.
 
-\section{Zhrnutie a medzera}\label{sec:bg-gap}
+\section{Zhrnutie}\label{sec:bg-gap}
 
 Shapleyho hodnoty umožňujú odhadnúť príspevok každej akcie s ohľadom na rôzne kombinácie ostatných akcií. Na ich výpočet treba určiť, čím sa nahradia akcie, ktoré nie sú v koalícii, a ako sa vyhodnotí odmena zmenenej trajektórie. SCAR na to používa model odmeny naučený na ľudských preferenciách a metóda kontrafaktuálneho kreditu simulátor prostredia. Dreamer umožňuje namiesto nich použiť vlastný model sveta agenta, učený z jeho skúseností.
 
