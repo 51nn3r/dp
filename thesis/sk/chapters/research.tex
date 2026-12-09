@@ -1,10 +1,10 @@
 \chapter{Výskum}\label{chap:research}
 
-Táto kapitola skúma použitie Shapleyho hodnôt na prideľovanie kreditu v úlohách s terminálnou odmenou. Pri učení z takejto odmeny agent pozná výsledok celej epizódy, ale nevie, ktoré akcie k nemu viedli. Na odhad príspevku jednotlivej akcie navrhujeme meniť postupnosť akcií a modelom sveta predpovedať odmenu, ktorú by agent získal pri vykonaní zmenenej postupnosti. Shapleyho hodnoty zohľadňujú, že účinok zmeny jednej akcie závisí od ostatných akcií.
+Táto kapitola skúma použitie Shapleyho hodnôt na priraďovanie zásluh v úlohách s terminálnou odmenou. Pri učení z takejto odmeny agent pozná výsledok celej epizódy, ale nevie, ktoré akcie k nemu viedli. Na odhad príspevku jednotlivej akcie navrhujeme meniť postupnosť akcií a modelom sveta predpovedať odmenu, ktorú by agent získal pri vykonaní zmenenej postupnosti. Shapleyho hodnoty zohľadňujú, že účinok zmeny jednej akcie závisí od ostatných akcií.
 
 Uvažujú sa dva hlavné spôsoby použitia získaných hodnôt: rozdelenie terminálnej odmeny medzi akcie na učenie kritika a korekcia učiaceho signálu politiky podľa príspevku každej akcie ku konečnému výsledku, bez zmeny pôvodnej odmeny a spôsobu učenia kritika. Najprv sa skúma úloha s binárnymi rozhodnutiami, v ktorej je alternatíva ku každému rozhodnutiu jednoznačne určená. Potom sa skúmajú úlohy, v ktorých akcie postupne menia stav prostredia.
 
-\section{Prideľovanie kreditu v logickej hádanke}\label{sec:r-kk}
+\section{Priraďovanie zásluh v logickej hádanke}\label{sec:r-kk}
 
 V hádanke o rytieroch a klamároch (Knights and Knaves)~\cite{smullyan1978} každá postava buď vždy hovorí pravdu (rytier), alebo vždy klame (klamár). Z výrokov postáv o sebe a o ostatných treba určiť typ každej z nich. Použitý generátor ponecháva iba hádanky s jediným riešením. Agent dostane zadanie ako postupnosť tokenov a vráti $N$ binárnych odpovedí, kde $N$ je počet postáv, 1 označuje rytiera a 0 klamára. Prostredie dá odmenu $R=1$, ak sú všetky odpovede správne, a $R=0$ inak.
 
@@ -120,9 +120,9 @@ Shapleyho hodnoty sa používajú v dodatočnej stratovej funkcii aktéra. Kladn
 
 Preberanie akcií víťaza urýchlilo učenie v porovnaní s nezávislými aktérmi, a to s váhami podľa Shapleyho hodnôt aj pri rovnomernom rozdelení rozdielu odmien; dodatočný prínos Shapleyho hodnôt sa spoľahlivo nepotvrdil. V ďalšom variante sa podľa Shapleyho hodnôt vyberali akcie novej postupnosti, ktorá sa potom overila v prostredí. V krátkom predbežnom experimente s učeným modelom sveta (jeden beh) tento variant nepreukázal výhodu oproti dodatočnému nezávislému pokusu politiky. Ďalšie prístupy preto používajú Shapleyho hodnoty v učiacom signáli už zvolených akcií, bez vykonávania nových kombinácií v prostredí.
 
-\section{Prideľovanie kreditu v sekvenčnej politike algoritmu Dreamer s RSSM}\label{sec:r-rssm}
+\section{Priraďovanie zásluh v sekvenčnej politike algoritmu Dreamer s RSSM}\label{sec:r-rssm}
 
-V predchádzajúcom aritmetickom prostredí politika volila všetky akcie naraz. Na overenie Shapleyho hodnôt v algoritme Dreamer, kde voľba ďalšej akcie závisí od stavu po predchádzajúcej, sa skúma rekurentný model sveta a sekvenčná politika. Aby sa vyčlenil problém prideľovania kreditu, úloha neobsahuje trénovateľných expertov ani zložité spracovanie textu.
+V predchádzajúcom aritmetickom prostredí politika volila všetky akcie naraz. Na overenie Shapleyho hodnôt v algoritme Dreamer, kde voľba ďalšej akcie závisí od stavu po predchádzajúcej, sa skúma rekurentný model sveta a sekvenčná politika. Aby sa vyčlenil problém priraďovania zásluh, úloha neobsahuje trénovateľných expertov ani zložité spracovanie textu.
 
 \subsection{Úloha so závislými akciami: Modsum}\label{sec:r-modsum}
 
@@ -167,7 +167,7 @@ Ako $f(s,a)$ sa používajú tri hodnotenia vypočítané pomocou RSSM. Pre kaž
 
 V experimentoch Shapleyho variant nepriniesol štatisticky významnú výhodu ani oproti odhadu $Q$, ani oproti učeniu bez korekcie. Na úlohe Modsum s $H=6$ po 600 aktualizáciách (plne prepojené vrstvy šírky 48, 20 behov s rôznymi počiatočnými hodnotami generátora náhodných čísel) bol podiel vyriešených úloh 0.34 so Shapleyho korekciou, 0.36 s $Q$, 0.33 s Banzhafom a 0.33 bez korekcie. Rozdiel medzi Shapleyho variantom a učením bez korekcie je 0.006 a nie je štatisticky významný ($p=0.73$; spôsob overenia je opísaný v časti~\ref{sec:r-pair-prelim}). Nastavovaný koeficient zostal malý (v priemere okolo 0.4) a korekcia znížila rozptyl odhadu gradientu podľa logitov na skutočných trajektóriách najviac o 6\%. Ďalej sa preto skúma priamejší prístup: korigovať odhad výhody každej už zvolenej akcie Shapleyho hodnotou vypočítanou pre celú dvojicu trajektórií.
 
-\section{Prideľovanie kreditu cez dve trajektórie v algoritme Dreamer}\label{sec:r-pair}
+\section{Priraďovanie zásluh cez dve trajektórie v algoritme Dreamer}\label{sec:r-pair}
 
 Na rozdiel od výmeny skúseností medzi viacerými aktérmi tu obe trajektórie vytvára jedna politika. Ich kombinácie sa v prostredí nevykonávajú a nestávajú sa vzormi na napodobňovanie: model sveta slúži iba na odhad príspevku už zvolených akcií. Táto metóda mení učiaci signál aktéra priamo, bez výpočtu strednej hodnoty korekcie cez všetky prípustné akcie ako v predchádzajúcom prístupe. Kritik sa učí predpovedať pôvodnú terminálnu odmenu.
 
@@ -268,7 +268,7 @@ Aby sa overilo, či pomáha práve priemerovanie podľa Shapleyho hodnôt, porov
     Shapley & Priemer hraničných príspevkov cez $M$ nezávislých náhodných permutácií. \\
     \bottomrule
   \end{tabularx}
-  \caption{Kontrolné metódy dvojicového prideľovania kreditu.}
+  \caption{Kontrolné metódy dvojicového priraďovania zásluh.}
   \label{tab:r-controls}
 \end{table}
 
@@ -306,4 +306,4 @@ Namiesto RSSM sa používa deterministický model sveta: plne prepojený kodér 
 
 \section{Závery výskumu}\label{sec:r-summary}
 
-Na ďalšie overenie sa zvolila dvojicová metóda prideľovania kreditu v algoritme Dreamer s RSSM. Používa alternatívne akcie z druhej trajektórie tej istej politiky a mení odhad výhody bez zmeny pravidla výpočtu cieľových hodnôt kritika. Hlavný predbežný výsledok sa získal na úlohe Modsum s $H=8$ a malým modelom: pri rovnakom počte akcií v prostredí a prechodov modelu sveta prinieslo priemerovanie príspevkov cez štyri náhodné permutácie štatisticky významnú výhodu v priemernej presnosti počas učenia oproti dvom pevným poradiam zámen ($p=0.006$, 30 behov). Experimentálna kapitola porovnáva metódu s bežným učením, rovnomerným rozdelením kreditu a pevnými poradiami zámen a vyhodnocuje aj dodatočné výpočty modelu sveta. Konečná konfigurácia agenta zatiaľ nie je určená.
+Na ďalšie overenie sa zvolila dvojicová metóda priraďovania zásluh v algoritme Dreamer s RSSM. Používa alternatívne akcie z druhej trajektórie tej istej politiky a mení odhad výhody bez zmeny pravidla výpočtu cieľových hodnôt kritika. Hlavný predbežný výsledok sa získal na úlohe Modsum s $H=8$ a malým modelom: pri rovnakom počte akcií v prostredí a prechodov modelu sveta prinieslo priemerovanie príspevkov cez štyri náhodné permutácie štatisticky významnú výhodu v priemernej presnosti počas učenia oproti dvom pevným poradiam zámen ($p=0.006$, 30 behov). Experimentálna kapitola porovnáva metódu s bežným učením, rovnomerným rozdelením kreditu a pevnými poradiami zámen a vyhodnocuje aj dodatočné výpočty modelu sveta. Konečná konfigurácia agenta zatiaľ nie je určená.

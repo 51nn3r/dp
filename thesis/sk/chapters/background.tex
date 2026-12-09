@@ -2,7 +2,7 @@
 
 Táto kapitola predstavuje pojmy, na ktorých práca stavia. Časť~\ref{sec:bg-terminal} formuluje problém: posilňované
 učenie, keď jedinou spätnou väzbou je jedna odmena na konci epizódy. Časť~\ref{sec:bg-classic} prehľadne opisuje
-klasické odpovede na problém prideľovania zásluh, ktorý z toho vyplýva. Časť~\ref{sec:bg-shapley} zavádza Shapleyho
+klasické odpovede na problém priraďovania zásluh, ktorý z toho vyplýva. Časť~\ref{sec:bg-shapley} zavádza Shapleyho
 hodnoty a odhady vzorkovaním, vďaka ktorým sú použiteľné. Časti~\ref{sec:bg-scar} a~\ref{sec:bg-cscredit} opisujú dve
 najbližšie práce: Shapleyho kredit pri doúčaní jazykových modelov a kontrafaktuálny Shapleyho kredit pre všeobecné
 posilňované učenie. Časť~\ref{sec:bg-dreamer} opisuje modely sveta a rodinu algoritmov Dreamer, ktorých naučený model
@@ -28,7 +28,7 @@ preferovaný. Takéto odmeny sú bežné práve tam, kde by navrhnúť priebežn
 uvažovanie overovaných kontrolórom, pri používaní nástrojov a pri doúčaní jazykových modelov z ľudských
 preferencií~\cite{christiano2017,ouyang2022}. Sú to zároveň najťažšie prípady pre učenie. Odmena hovorí, \emph{či}
 epizóda uspela, ale nie, \emph{ktoré} z jej rozhodnutí za to môžu. Zistiť, ktoré rozhodnutia za výsledok môžu, je
-problém prideľovania zásluh (credit assignment).
+problém priraďovania zásluh (credit assignment).
 
 \paragraph{Gradient politiky.}
 Veta o gradiente politiky vo forme REINFORCE~\cite{williams1992} dáva nevychýlený odhad $\nabla_\theta J$ z
@@ -49,11 +49,11 @@ ten istý prompt a priemernú odmenu skupiny použiť ako základnú hodnotu pre
 optimisation (GRPO)~\cite{grpo2024} používa túto skupinovú základnú hodnotu, normalizovanú smerodajnou odchýlkou
 skupiny, a nepotrebuje naučeného kritika. Pri odčítaní priemernej odmeny skupiny dostanú všetky rozhodnutia jednej odpovede rovnaký učiaci signál. Tento spôsob sa používa v prvých experimentoch s logickými úlohami. V prototypoch Dreamer základnú hodnotu predpovedá kritik.
 
-\section{Klasické prístupy k prideľovaniu zásluh}\label{sec:bg-classic}
+\section{Klasické prístupy k priraďovaniu zásluh}\label{sec:bg-classic}
 
 \paragraph{Učenie časových diferencií.}
 Metódy časových diferencií sa učia hodnotovú funkciu tak, že každý odhad opierajú o nasledujúci, a stopy oprávnenosti
-(eligibility traces) šíria odmenu späť na kroky, ktoré jej predchádzali~\cite{sutton2018}. Riešia prideľovanie zásluh
+(eligibility traces) šíria odmenu späť na kroky, ktoré jej predchádzali~\cite{sutton2018}. Riešia priraďovanie zásluh
 v čase, keď sú odmeny časté. Pri jedinej odmene na konci musí signál prejsť späť cez každý krok naučenej hodnoty;
 šíri sa pomaly a cestou zbiera chyby hodnotovej funkcie.
 
@@ -119,7 +119,7 @@ vzniknúť.
 
 Ak hodnota prázdnej koalície nie je nulová, možno od hodnoty každej koalície odčítať $v(\emptyset)$. Shapleyho hodnoty sa tým nezmenia, pretože sa počítajú z rozdielov hodnôt koalícií. Ich súčet sa potom rovná $v(N)-v(\emptyset)$ pre pôvodnú charakteristickú funkciu.
 
-\paragraph{Prečo sa hodí na prideľovanie zásluh.}
+\paragraph{Prečo sa hodí na priraďovanie zásluh.}
 Ak axiómy čítame ako pravidlo pre kredit, hovoria to, čo by sme od kreditu aj tak chceli. Kredity všetkých rozhodnutí
 presne vysvetľujú výsledok (efektívnosť); rozhodnutie, ktoré nič nezmení, nedostane žiadny kredit (nulový hráč);
 rozhodnutia v rovnakej úlohe dostanú rovnaký kredit (symetria). Priemer cez poradia je dôležitý, keď rozhodnutia
@@ -161,7 +161,7 @@ aj na oceňovanie trénovacích dát~\cite{ghorbani2019} a na rozdelenie zásluh
 modelov~\cite{shapleyml2022}. Vo všetkých týchto použitiach sa opakujú dve praktické otázky~\cite{shapleyml2022}.
 Prvou je cena, ktorú znižuje vzorkovanie a zoskupovanie hráčov. Druhou je, čo znamená, že hráč chýba: chýbajúci
 príznak treba niečím nahradiť -- pevnou referenčnou hodnotou, vzorkou z jeho marginálneho rozdelenia alebo vzorkou z
-podmieneného rozdelenia -- a vysvetlenie od tejto voľby závisí. Pri prideľovaní zásluh znie tá istá otázka takto: čo
+podmieneného rozdelenia -- a vysvetlenie od tejto voľby závisí. Pri priraďovaní zásluh znie tá istá otázka takto: čo
 urobí agent namiesto rozhodnutia, ktoré je ,,odstránené``? Časť~\ref{sec:bg-cscredit} opisuje jednu principiálnu
 odpoveď; kapitola~\ref{chap:research} skúma niekoľko spôsobov nahradenia a vynechania akcií.
 
@@ -253,10 +253,10 @@ svojej odpovede a posúdená je iba úplná odpoveď -- dynamika nemá čo rozv�
 potom zredukuje na jediné vyhodnotenie: predpoveď terminálnej odmeny modelom z úlohy a upravených rozhodnutí. Taká situácia nastáva v hádanke o rytieroch a klamároch opísanej v kapitole~\ref{chap:research}. V ďalších úlohách agent vykonáva niekoľko po sebe idúcich akcií, preto na vyhodnotenie odmeny zmenenej trajektórie treba simulovať prechody medzi stavmi.
 
 \paragraph{Chyby modelu.}
-Model sveta sa učí na trajektóriách agenta, preto jeho predpovede pre nové kombinácie akcií môžu byť nepresné. Chyba v predpovedi odmeny zmenenej trajektórie ovplyvňuje Shapleyho hodnoty. Aby sa presnosť prideľovania kreditu oddelila od účinnosti učenia politiky, v samostatných experimentoch sa Shapleyho hodnoty vypočítané z predpovedí modelu porovnávajú s hodnotami vypočítanými zo skutočných odmien zmenených trajektórií.
+Model sveta sa učí na trajektóriách agenta, preto jeho predpovede pre nové kombinácie akcií môžu byť nepresné. Chyba v predpovedi odmeny zmenenej trajektórie ovplyvňuje Shapleyho hodnoty. Aby sa presnosť priraďovania zásluh oddelila od účinnosti učenia politiky, v samostatných experimentoch sa Shapleyho hodnoty vypočítané z predpovedí modelu porovnávajú s hodnotami vypočítanými zo skutočných odmien zmenených trajektórií.
 
 \section{Zhrnutie}\label{sec:bg-gap}
 
 Shapleyho hodnoty umožňujú odhadnúť príspevok každej akcie s ohľadom na rôzne kombinácie ostatných akcií. Na ich výpočet treba určiť, čím sa nahradia akcie, ktoré nie sú v koalícii, a ako sa vyhodnotí odmena zmenenej trajektórie. SCAR na to používa model odmeny naučený na ľudských preferenciách a metóda kontrafaktuálneho kreditu simulátor prostredia. Dreamer umožňuje namiesto nich použiť vlastný model sveta agenta, učený z jeho skúseností.
 
-Nasledujúca kapitola skúma niekoľko spôsobov zostavenia koalícií a použitia Shapleyho hodnôt pri učení politiky a kritika. Ich porovnanie umožňuje overiť, či prideľovanie kreditu pri terminálnej odmene pomáha a či priemerovanie cez náhodné permutácie prináša výhodu oproti pevným poradiam.
+Nasledujúca kapitola skúma niekoľko spôsobov zostavenia koalícií a použitia Shapleyho hodnôt pri učení politiky a kritika. Ich porovnanie umožňuje overiť, či priraďovanie zásluh pri terminálnej odmene pomáha a či priemerovanie cez náhodné permutácie prináša výhodu oproti pevným poradiam.
