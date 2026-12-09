@@ -1,0 +1,198 @@
+{
+  "config": {
+    "steps": 5000,
+    "seeds": [
+      0
+    ],
+    "batch": 128,
+    "eval_batch": 128,
+    "eval_every": 250,
+    "n_test": 500,
+    "validation_seed": 12345,
+    "ops_min": 1,
+    "ops_max": 6,
+    "test_ops": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10
+    ],
+    "promotion_acc": 0.99,
+    "promotion_patience": 2,
+    "require_exact_one_op": true,
+    "d": 128,
+    "heads": 4,
+    "layers": 6,
+    "dropout": 0.1,
+    "max_len": 128,
+    "lr": 0.0003,
+    "weight_decay": 0.01,
+    "warmup": 500,
+    "clip": 1.0,
+    "device": "auto",
+    "amp": true,
+    "save_models": false,
+    "skip_completed": true,
+    "out": "runs/bert_arith_ablation"
+  },
+  "signature": "ea031e68654a",
+  "factor_values": {
+    "sinusoidal": [
+      false,
+      true
+    ],
+    "curriculum": [
+      false,
+      true
+    ],
+    "pre_ln": [
+      false,
+      true
+    ],
+    "torch_init": [
+      false,
+      true
+    ],
+    "large_eps": [
+      false,
+      true
+    ]
+  },
+  "cases": [
+    {
+      "case": "P0C0N0I0E0",
+      "seed": 0
+    },
+    {
+      "case": "P0C1N0I0E0",
+      "seed": 0
+    },
+    {
+      "case": "P1C0N0I0E0",
+      "seed": 0
+    },
+    {
+      "case": "P0C0N1I0E0",
+      "seed": 0
+    },
+    {
+      "case": "P0C0N0I1E0",
+      "seed": 0
+    },
+    {
+      "case": "P0C0N0I0E1",
+      "seed": 0
+    },
+    {
+      "case": "P1C1N1I1E1",
+      "seed": 0
+    },
+    {
+      "case": "P0C0N0I1E1",
+      "seed": 0
+    },
+    {
+      "case": "P0C0N1I0E1",
+      "seed": 0
+    },
+    {
+      "case": "P0C0N1I1E0",
+      "seed": 0
+    },
+    {
+      "case": "P0C1N0I0E1",
+      "seed": 0
+    },
+    {
+      "case": "P0C1N0I1E0",
+      "seed": 0
+    },
+    {
+      "case": "P0C1N1I0E0",
+      "seed": 0
+    },
+    {
+      "case": "P1C0N0I0E1",
+      "seed": 0
+    },
+    {
+      "case": "P1C0N0I1E0",
+      "seed": 0
+    },
+    {
+      "case": "P1C0N1I0E0",
+      "seed": 0
+    },
+    {
+      "case": "P1C1N0I0E0",
+      "seed": 0
+    },
+    {
+      "case": "P0C0N1I1E1",
+      "seed": 0
+    },
+    {
+      "case": "P0C1N0I1E1",
+      "seed": 0
+    },
+    {
+      "case": "P0C1N1I0E1",
+      "seed": 0
+    },
+    {
+      "case": "P0C1N1I1E0",
+      "seed": 0
+    },
+    {
+      "case": "P1C0N0I1E1",
+      "seed": 0
+    },
+    {
+      "case": "P1C0N1I0E1",
+      "seed": 0
+    },
+    {
+      "case": "P1C0N1I1E0",
+      "seed": 0
+    },
+    {
+      "case": "P1C1N0I0E1",
+      "seed": 0
+    },
+    {
+      "case": "P1C1N0I1E0",
+      "seed": 0
+    },
+    {
+      "case": "P1C1N1I0E0",
+      "seed": 0
+    },
+    {
+      "case": "P0C1N1I1E1",
+      "seed": 0
+    },
+    {
+      "case": "P1C0N1I1E1",
+      "seed": 0
+    },
+    {
+      "case": "P1C1N0I1E1",
+      "seed": 0
+    },
+    {
+      "case": "P1C1N1I0E1",
+      "seed": 0
+    },
+    {
+      "case": "P1C1N1I1E0",
+      "seed": 0
+    }
+  ],
+  "controls": "matched per-length example streams; final-answer loss"
+}

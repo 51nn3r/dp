@@ -1,0 +1,48 @@
+BERT-ARITH ABLATION: completed 32 runs
+Budget: 5,000 update attempts per configuration
+P = sinusoidal, C = curriculum, N = pre-LN, I = torch init, E = large eps.
+Every percentage-point effect is a matched contrast; positive = improvement.
+One-op table is an exhaustive competence test, not unique-expression holdout.
+Curriculum lengths may differ at 5000 steps. Compare per-length exposure as well.
+
+BASELINE AND SINGLE CHANGES:
+seed 0:
+  baseline: one-op= 35.00%, ID= 30.87%, first 300/300=None
+  sinusoidal  : one-op= 37.00%, ID= 30.50%, one-op change=+2.00 pp, first 300/300=None, active=6
+  curriculum  : one-op=100.00%, ID= 32.47%, one-op change=+65.00 pp, first 300/300=3750, active=2
+  pre_ln      : one-op= 35.00%, ID= 30.37%, one-op change=+0.00 pp, first 300/300=None, active=6
+  torch_init  : one-op= 50.33%, ID= 33.07%, one-op change=+15.33 pp, first 300/300=None, active=6
+  large_eps   : one-op= 34.67%, ID= 30.27%, one-op change=-0.33 pp, first 300/300=None, active=6
+  all changes: one-op=100.00%, ID= 43.70%, first 300/300=750, active=2
+  Removing one change from the all-on variant:
+    without sinusoidal  : one-op=100.00%, ID= 43.57%
+    without curriculum  : one-op= 60.00%, ID= 36.87%
+    without pre_ln      : one-op=100.00%, ID= 42.97%
+    without torch_init  : one-op=100.00%, ID= 34.47%
+    without large_eps   : one-op=100.00%, ID= 44.20%
+
+MEAN MATCHED EFFECTS ON FINAL ONE-OP AND FIXED ID ACCURACY:
+  one_op  curriculum  :  +55.23 pp, pairs=16, range=[+40.00, +65.33]
+  one_op  torch_init  :   +9.35 pp, pairs=16, range=[+0.00, +24.33]
+  one_op  sinusoidal  :   +1.40 pp, pairs=16, range=[+0.00, +7.67]
+  one_op  pre_ln      :   +1.06 pp, pairs=16, range=[-1.33, +7.33]
+  one_op  large_eps   :   -0.10 pp, pairs=16, range=[-1.33, +1.33]
+  id      torch_init  :   +8.39 pp, pairs=16, range=[+2.20, +18.07]
+  id      curriculum  :   +5.59 pp, pairs=16, range=[-0.57, +14.03]
+  id      large_eps   :   +0.38 pp, pairs=16, range=[-1.60, +6.97]
+  id      sinusoidal  :   +0.22 pp, pairs=16, range=[-6.33, +4.33]
+  id      pre_ln      :   +0.16 pp, pairs=16, range=[-5.73, +3.20]
+
+MINIMAL CHANGE SETS REACHING >=99% ON ONE-OP TABLE:
+  P0C1N0I0E0 seed=0, 1 changes: curriculum; one-op=100.00%, ID=32.47%, active=2
+  P0C1N0I1E0 seed=0, 2 changes: curriculum, torch_init; one-op=100.00%, ID=42.33%, active=2
+  P1C1N0I0E0 seed=0, 2 changes: sinusoidal, curriculum; one-op=100.00%, ID=33.50%, active=2
+  P0C1N1I0E0 seed=0, 2 changes: curriculum, pre_ln; one-op=100.00%, ID=31.73%, active=2
+  P0C1N0I0E1 seed=0, 2 changes: curriculum, large_eps; one-op=100.00%, ID=31.23%, active=2
+  P0C1N0I1E1 seed=0, 3 changes: curriculum, torch_init, large_eps; one-op=100.00%, ID=49.30%, active=3
+  P1C1N0I1E0 seed=0, 3 changes: sinusoidal, curriculum, torch_init; one-op=100.00%, ID=44.33%, active=2
+  P0C1N1I1E0 seed=0, 3 changes: curriculum, pre_ln, torch_init; one-op=100.00%, ID=43.90%, active=2
+  P1C1N0I0E1 seed=0, 3 changes: sinusoidal, curriculum, large_eps; one-op=100.00%, ID=33.67%, active=2
+  P1C1N1I0E0 seed=0, 3 changes: sinusoidal, curriculum, pre_ln; one-op=100.00%, ID=33.00%, active=2
+
+A single seed and a 5000-step budget show finite-budget effects, not guaranteed convergence.

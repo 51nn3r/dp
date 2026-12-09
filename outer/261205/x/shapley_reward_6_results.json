@@ -1,0 +1,1080 @@
+{
+  "config": {
+    "steps": 500,
+    "batch": 96,
+    "seeds": [
+      0,
+      1,
+      2
+    ],
+    "rewards": [
+      "exact",
+      "huber",
+      "mse"
+    ],
+    "credits": [
+      "terminal",
+      "shapley"
+    ],
+    "device": "cpu",
+    "threads": 1,
+    "every": 250,
+    "n_test": 1500,
+    "n_holdout": 4000,
+    "reward_scale": 10.0,
+    "cv_weight": 1.0,
+    "lr": 0.001,
+    "ent": 0.015,
+    "normalize": true,
+    "save": false,
+    "self_test_only": false,
+    "out": "/mnt/data/reward6_seed2"
+  },
+  "device": "cpu",
+  "runs": [
+    {
+      "reward": "exact",
+      "credit": "terminal",
+      "seed": 0,
+      "history": [
+        {
+          "step": 250,
+          "accuracy": 0.6460000276565552,
+          "mae": 21.013999938964844,
+          "rmse": 88.73063659667969,
+          "reward": 0.6460000276565552,
+          "sample_accuracy": 0.21895833308249713,
+          "sample_reward": 0.21895833308249713,
+          "wm_bce": 0.39177874219417574,
+          "wm_state_mse": 0.014228375606238842,
+          "wm_reward_rmse": 0.3472734463178883,
+          "credit_second_moment": 0.18075000004470348,
+          "entropy": 1.1828708946704865,
+          "norm": 1.0,
+          "real_queries": 48000,
+          "wm_queries": 192000,
+          "seconds": 4.661141039000086,
+          "peak_vram_mib": null
+        },
+        {
+          "step": 500,
+          "accuracy": 0.9886666536331177,
+          "mae": 0.6786666512489319,
+          "rmse": 10.856825828552246,
+          "reward": 0.9886666536331177,
+          "sample_accuracy": 0.8567291672229767,
+          "sample_reward": 0.8567291672229767,
+          "wm_bce": 0.2059727570079267,
+          "wm_state_mse": 0.012181477323174476,
+          "wm_reward_rmse": 0.24228200268946593,
+          "credit_second_moment": 0.0992916669137776,
+          "entropy": 0.16786632220447065,
+          "norm": 1.0,
+          "real_queries": 96000,
+          "wm_queries": 384000,
+          "seconds": 8.989905258000363,
+          "peak_vram_mib": null
+        }
+      ],
+      "holdout": {
+        "accuracy": 0.9802500009536743,
+        "mae": 0.6924999952316284,
+        "rmse": 7.895346641540527,
+        "reward": 0.9802500009536743
+      },
+      "wm_diagnostic": {
+        "wm_cf_rmse": 0.6859745979309082,
+        "wm_cf_relative_mse": 8.806652069091797,
+        "wm_cf_phi_mae": 0.2037433385848999,
+        "wm_cf_phi_relative_mae": 3.597123861312866,
+        "wm_cf_bit_accuracy": 0.437744140625
+      }
+    },
+    {
+      "reward": "exact",
+      "credit": "shapley",
+      "seed": 0,
+      "history": [
+        {
+          "step": 250,
+          "accuracy": 0.6880000233650208,
+          "mae": 22.267333984375,
+          "rmse": 107.78665924072266,
+          "reward": 0.6880000233650208,
+          "sample_accuracy": 0.2232708332017064,
+          "sample_reward": 0.2232708332017064,
+          "wm_bce": 0.3913419188261032,
+          "wm_state_mse": 0.014385095026344061,
+          "wm_reward_rmse": 0.34684837293882176,
+          "credit_second_moment": 0.17590953341126442,
+          "entropy": 1.1677716423273086,
+          "norm": 1.0,
+          "real_queries": 48000,
+          "wm_queries": 192000,
+          "seconds": 4.438816421999945,
+          "peak_vram_mib": null
+        },
+        {
+          "step": 500,
+          "accuracy": 0.9866666793823242,
+          "mae": 3.0333333015441895,
+          "rmse": 66.75145721435547,
+          "reward": 0.9866666793823242,
+          "sample_accuracy": 0.8490833327770233,
+          "sample_reward": 0.8490833327770233,
+          "wm_bce": 0.2095478042215109,
+          "wm_state_mse": 0.011934181921184063,
+          "wm_reward_rmse": 0.2442318363246893,
+          "credit_second_moment": 0.08456558980670524,
+          "entropy": 0.15897373209893703,
+          "norm": 1.0,
+          "real_queries": 96000,
+          "wm_queries": 384000,
+          "seconds": 9.06468091700026,
+          "peak_vram_mib": null
+        }
+      ],
+      "holdout": {
+        "accuracy": 0.9729999899864197,
+        "mae": 2.5625,
+        "rmse": 27.405410766601562,
+        "reward": 0.9729999899864197
+      },
+      "wm_diagnostic": {
+        "wm_cf_rmse": 0.7670870423316956,
+        "wm_cf_relative_mse": 11.012452125549316,
+        "wm_cf_phi_mae": 0.15528161823749542,
+        "wm_cf_phi_relative_mae": 2.7415237426757812,
+        "wm_cf_bit_accuracy": 0.3037109375
+      }
+    },
+    {
+      "reward": "huber",
+      "credit": "terminal",
+      "seed": 0,
+      "history": [
+        {
+          "step": 250,
+          "accuracy": 0.1366666704416275,
+          "mae": 44.59600067138672,
+          "rmse": 163.50807189941406,
+          "reward": -4.416433811187744,
+          "sample_accuracy": 0.0766041669845581,
+          "sample_reward": -5.117994867324829,
+          "wm_bce": 0.3016663275361061,
+          "wm_state_mse": 0.008264352042227984,
+          "wm_reward_rmse": 13.49263643618112,
+          "credit_second_moment": 2.165204182595015,
+          "entropy": 1.0514961603879929,
+          "norm": 1.8976038507431099,
+          "real_queries": 48000,
+          "wm_queries": 192000,
+          "seconds": 4.532581661999757,
+          "peak_vram_mib": null
+        },
+        {
+          "step": 500,
+          "accuracy": 0.1993333399295807,
+          "mae": 35.09866714477539,
+          "rmse": 137.81358337402344,
+          "reward": -3.4698333740234375,
+          "sample_accuracy": 0.1383749998509884,
+          "sample_reward": -4.048518806934356,
+          "wm_bce": 0.2568460112810135,
+          "wm_state_mse": 0.0035100704468786718,
+          "wm_reward_rmse": 9.082993022831605,
+          "credit_second_moment": 1.1716750165820122,
+          "entropy": 0.5363720952272415,
+          "norm": 2.1992587855805215,
+          "real_queries": 96000,
+          "wm_queries": 384000,
+          "seconds": 8.87374067599967,
+          "peak_vram_mib": null
+        }
+      ],
+      "holdout": {
+        "accuracy": 0.18549999594688416,
+        "mae": 37.88050079345703,
+        "rmse": 132.52000427246094,
+        "reward": -3.7473249435424805
+      },
+      "wm_diagnostic": {
+        "wm_cf_rmse": 20.78521728515625,
+        "wm_cf_relative_mse": 0.6486015915870667,
+        "wm_cf_phi_mae": 3.8048858642578125,
+        "wm_cf_phi_relative_mae": 0.4690236449241638,
+        "wm_cf_bit_accuracy": 0.809277355670929
+      }
+    },
+    {
+      "reward": "huber",
+      "credit": "shapley",
+      "seed": 0,
+      "history": [
+        {
+          "step": 250,
+          "accuracy": 0.13199999928474426,
+          "mae": 44.729331970214844,
+          "rmse": 163.3295440673828,
+          "reward": -4.4295334815979,
+          "sample_accuracy": 0.07335416664183139,
+          "sample_reward": -5.131628202438354,
+          "wm_bce": 0.301715876698494,
+          "wm_state_mse": 0.00822970584500581,
+          "wm_reward_rmse": 13.44800857258818,
+          "credit_second_moment": 2.190335796743631,
+          "entropy": 1.0769206223487855,
+          "norm": 1.9020373380241602,
+          "real_queries": 48000,
+          "wm_queries": 192000,
+          "seconds": 4.58273647399983,
+          "peak_vram_mib": null
+        },
+        {
+          "step": 500,
+          "accuracy": 0.23133333027362823,
+          "mae": 29.263999938964844,
+          "rmse": 106.57170104980469,
+          "reward": -2.8879668712615967,
+          "sample_accuracy": 0.15300000037252903,
+          "sample_reward": -3.948920877933502,
+          "wm_bce": 0.25461902320384977,
+          "wm_state_mse": 0.0033130711261183023,
+          "wm_reward_rmse": 9.434244855783556,
+          "credit_second_moment": 2.209305949095637,
+          "entropy": 0.3969309933781624,
+          "norm": 6.750273021511589,
+          "real_queries": 96000,
+          "wm_queries": 384000,
+          "seconds": 8.790967590000037,
+          "peak_vram_mib": null
+        }
+      ],
+      "holdout": {
+        "accuracy": 0.2212499976158142,
+        "mae": 30.215999603271484,
+        "rmse": 90.70783996582031,
+        "reward": -2.9826626777648926
+      },
+      "wm_diagnostic": {
+        "wm_cf_rmse": 22.311573028564453,
+        "wm_cf_relative_mse": 0.7473589777946472,
+        "wm_cf_phi_mae": 3.8812849521636963,
+        "wm_cf_phi_relative_mae": 0.4784412682056427,
+        "wm_cf_bit_accuracy": 0.8020995855331421
+      }
+    },
+    {
+      "reward": "mse",
+      "credit": "terminal",
+      "seed": 0,
+      "history": [
+        {
+          "step": 250,
+          "accuracy": 0.06266666948795319,
+          "mae": 56.72200012207031,
+          "rmse": 159.256103515625,
+          "reward": -253.625,
+          "sample_accuracy": 0.05710416674613952,
+          "sample_reward": -333.4389980926514,
+          "wm_bce": 0.2659858850836754,
+          "wm_state_mse": 0.009161114120855927,
+          "wm_reward_rmse": 4390.887886565617,
+          "credit_second_moment": 2046.5090247400751,
+          "entropy": 1.4644121379852295,
+          "norm": 521.0216081733724,
+          "real_queries": 48000,
+          "wm_queries": 192000,
+          "seconds": 4.269292969999697,
+          "peak_vram_mib": null
+        },
+        {
+          "step": 500,
+          "accuracy": 0.11133333295583725,
+          "mae": 40.959999084472656,
+          "rmse": 142.0969696044922,
+          "reward": -201.9154815673828,
+          "sample_accuracy": 0.07129166676104069,
+          "sample_reward": -232.07360803222656,
+          "wm_bce": 0.22357509207725526,
+          "wm_state_mse": 0.004695463754236698,
+          "wm_reward_rmse": 2626.542564080908,
+          "credit_second_moment": 0.5932063600362745,
+          "entropy": 1.29295272731781,
+          "norm": 300.54621442948365,
+          "real_queries": 96000,
+          "wm_queries": 384000,
+          "seconds": 8.857937297999797,
+          "peak_vram_mib": null
+        }
+      ],
+      "holdout": {
+        "accuracy": 0.09749999642372131,
+        "mae": 42.46125030517578,
+        "rmse": 134.1945037841797,
+        "reward": -180.08164978027344
+      },
+      "wm_diagnostic": {
+        "wm_cf_rmse": 5626.47216796875,
+        "wm_cf_relative_mse": 0.6437264680862427,
+        "wm_cf_phi_mae": 459.9087219238281,
+        "wm_cf_phi_relative_mae": 0.6276808381080627,
+        "wm_cf_bit_accuracy": 0.8656267523765564
+      }
+    },
+    {
+      "reward": "mse",
+      "credit": "shapley",
+      "seed": 0,
+      "history": [
+        {
+          "step": 250,
+          "accuracy": 0.04800000041723251,
+          "mae": 58.755332946777344,
+          "rmse": 154.94993591308594,
+          "reward": -240.09483337402344,
+          "sample_accuracy": 0.05785416670143604,
+          "sample_reward": -332.3780392990112,
+          "wm_bce": 0.2660944944620132,
+          "wm_state_mse": 0.009269528180360795,
+          "wm_reward_rmse": 4391.3167823278145,
+          "credit_second_moment": 2046.5943402234755,
+          "entropy": 1.4637448978424072,
+          "norm": 526.1763518829009,
+          "real_queries": 48000,
+          "wm_queries": 192000,
+          "seconds": 4.424663042999782,
+          "peak_vram_mib": null
+        },
+        {
+          "step": 500,
+          "accuracy": 0.10000000149011612,
+          "mae": 39.477333068847656,
+          "rmse": 139.4562225341797,
+          "reward": -194.48037719726562,
+          "sample_accuracy": 0.07141666682809591,
+          "sample_reward": -235.8469983215332,
+          "wm_bce": 0.2255432910323143,
+          "wm_state_mse": 0.0045604035137221215,
+          "wm_reward_rmse": 2632.6309364320296,
+          "credit_second_moment": 0.5967094106692821,
+          "entropy": 1.3044448208808899,
+          "norm": 308.20441163894293,
+          "real_queries": 96000,
+          "wm_queries": 384000,
+          "seconds": 9.052473888999884,
+          "peak_vram_mib": null
+        }
+      ],
+      "holdout": {
+        "accuracy": 0.10324999690055847,
+        "mae": 42.699501037597656,
+        "rmse": 134.56405639648438,
+        "reward": -181.07484436035156
+      },
+      "wm_diagnostic": {
+        "wm_cf_rmse": 5708.994140625,
+        "wm_cf_relative_mse": 0.6627476811408997,
+        "wm_cf_phi_mae": 455.4420471191406,
+        "wm_cf_phi_relative_mae": 0.6215847134590149,
+        "wm_cf_bit_accuracy": 0.8653477430343628
+      }
+    },
+    {
+      "reward": "exact",
+      "credit": "terminal",
+      "seed": 1,
+      "history": [
+        {
+          "step": 250,
+          "accuracy": 0.6746666431427002,
+          "mae": 23.619333267211914,
+          "rmse": 166.0001678466797,
+          "reward": 0.6746666431427002,
+          "sample_accuracy": 0.2308750004991889,
+          "sample_reward": 0.2308750004991889,
+          "wm_bce": 0.3726694559454918,
+          "wm_state_mse": 0.014133315306156873,
+          "wm_reward_rmse": 0.3355889811870103,
+          "credit_second_moment": 0.1649999998062849,
+          "entropy": 1.151858942627907,
+          "norm": 1.0,
+          "real_queries": 48000,
+          "wm_queries": 192000,
+          "seconds": 4.683290398000281,
+          "peak_vram_mib": null
+        },
+        {
+          "step": 500,
+          "accuracy": 0.9300000071525574,
+          "mae": 2.381333351135254,
+          "rmse": 17.516658782958984,
+          "reward": 0.9300000071525574,
+          "sample_accuracy": 0.8260208337306977,
+          "sample_reward": 0.8260208337306977,
+          "wm_bce": 0.18137426445260643,
+          "wm_state_mse": 0.012066344596445561,
+          "wm_reward_rmse": 0.2254707029299834,
+          "credit_second_moment": 0.0837916664853692,
+          "entropy": 0.1653724354803562,
+          "norm": 1.0,
+          "real_queries": 96000,
+          "wm_queries": 384000,
+          "seconds": 9.015268230000402,
+          "peak_vram_mib": null
+        }
+      ],
+      "holdout": {
+        "accuracy": 0.9237499833106995,
+        "mae": 4.671750068664551,
+        "rmse": 40.431278228759766,
+        "reward": 0.9237499833106995
+      },
+      "wm_diagnostic": {
+        "wm_cf_rmse": 0.6611617803573608,
+        "wm_cf_relative_mse": 8.181073188781738,
+        "wm_cf_phi_mae": 0.20336316525936127,
+        "wm_cf_phi_relative_mae": 3.59041166305542,
+        "wm_cf_bit_accuracy": 0.5009765625
+      }
+    },
+    {
+      "reward": "exact",
+      "credit": "shapley",
+      "seed": 1,
+      "history": [
+        {
+          "step": 250,
+          "accuracy": 0.5559999942779541,
+          "mae": 39.50266647338867,
+          "rmse": 155.38340759277344,
+          "reward": 0.5559999942779541,
+          "sample_accuracy": 0.18760416657477616,
+          "sample_reward": 0.18760416657477616,
+          "wm_bce": 0.3614342754781246,
+          "wm_state_mse": 0.013916332509368658,
+          "wm_reward_rmse": 0.3293908180120259,
+          "credit_second_moment": 0.15959308275580406,
+          "entropy": 1.2224513239860535,
+          "norm": 1.0,
+          "real_queries": 48000,
+          "wm_queries": 192000,
+          "seconds": 4.64167450900004,
+          "peak_vram_mib": null
+        },
+        {
+          "step": 500,
+          "accuracy": 0.9559999704360962,
+          "mae": 3.255333423614502,
+          "rmse": 27.48147201538086,
+          "reward": 0.9559999704360962,
+          "sample_accuracy": 0.7775416684150696,
+          "sample_reward": 0.7775416684150696,
+          "wm_bce": 0.2551993460059166,
+          "wm_state_mse": 0.012304006215184926,
+          "wm_reward_rmse": 0.2760333072339216,
+          "credit_second_moment": 0.0997830272523861,
+          "entropy": 0.20125276918709278,
+          "norm": 1.0,
+          "real_queries": 96000,
+          "wm_queries": 384000,
+          "seconds": 9.021548970000367,
+          "peak_vram_mib": null
+        }
+      ],
+      "holdout": {
+        "accuracy": 0.9477499723434448,
+        "mae": 4.331500053405762,
+        "rmse": 36.304344177246094,
+        "reward": 0.9477499723434448
+      },
+      "wm_diagnostic": {
+        "wm_cf_rmse": 0.6903105974197388,
+        "wm_cf_relative_mse": 8.918336868286133,
+        "wm_cf_phi_mae": 0.1933603137731552,
+        "wm_cf_phi_relative_mae": 3.4138097763061523,
+        "wm_cf_bit_accuracy": 0.43115234375
+      }
+    },
+    {
+      "reward": "huber",
+      "credit": "terminal",
+      "seed": 1,
+      "history": [
+        {
+          "step": 250,
+          "accuracy": 0.12399999797344208,
+          "mae": 44.781333923339844,
+          "rmse": 163.1474151611328,
+          "reward": -4.434333324432373,
+          "sample_accuracy": 0.07839583336375654,
+          "sample_reward": -5.205021977424622,
+          "wm_bce": 0.30342255568504334,
+          "wm_state_mse": 0.00808972054719925,
+          "wm_reward_rmse": 13.78541459948531,
+          "credit_second_moment": 4.346182901531458,
+          "entropy": 1.0576169416904448,
+          "norm": 1.9560180093450805,
+          "real_queries": 48000,
+          "wm_queries": 192000,
+          "seconds": 4.50593793500002,
+          "peak_vram_mib": null
+        },
+        {
+          "step": 500,
+          "accuracy": 0.25600001215934753,
+          "mae": 26.20133399963379,
+          "rmse": 63.835384368896484,
+          "reward": -2.582933187484741,
+          "sample_accuracy": 0.16466666704416275,
+          "sample_reward": -3.5726479511260987,
+          "wm_bce": 0.25425997054576877,
+          "wm_state_mse": 0.003940069844014943,
+          "wm_reward_rmse": 9.505620659556248,
+          "credit_second_moment": 2.24078410647437,
+          "entropy": 0.6726605670452118,
+          "norm": 7.693367461911101,
+          "real_queries": 96000,
+          "wm_queries": 384000,
+          "seconds": 8.839450253999985,
+          "peak_vram_mib": null
+        }
+      ],
+      "holdout": {
+        "accuracy": 0.23849999904632568,
+        "mae": 25.67449951171875,
+        "rmse": 63.27490234375,
+        "reward": -2.5293750762939453
+      },
+      "wm_diagnostic": {
+        "wm_cf_rmse": 23.93722152709961,
+        "wm_cf_relative_mse": 0.8602334856987,
+        "wm_cf_phi_mae": 3.7653048038482666,
+        "wm_cf_phi_relative_mae": 0.4641445279121399,
+        "wm_cf_bit_accuracy": 0.8088216185569763
+      }
+    },
+    {
+      "reward": "huber",
+      "credit": "shapley",
+      "seed": 1,
+      "history": [
+        {
+          "step": 250,
+          "accuracy": 0.12733332812786102,
+          "mae": 42.16866683959961,
+          "rmse": 152.10421752929688,
+          "reward": -4.173233509063721,
+          "sample_accuracy": 0.07658333358727396,
+          "sample_reward": -5.211962568759918,
+          "wm_bce": 0.3045328847169876,
+          "wm_state_mse": 0.008273805312812329,
+          "wm_reward_rmse": 13.83208609293526,
+          "credit_second_moment": 4.61025756175071,
+          "entropy": 1.0237099018096925,
+          "norm": 2.5750391273525697,
+          "real_queries": 48000,
+          "wm_queries": 192000,
+          "seconds": 4.709149936999893,
+          "peak_vram_mib": null
+        },
+        {
+          "step": 500,
+          "accuracy": 0.23066666722297668,
+          "mae": 25.738000869750977,
+          "rmse": 61.18562698364258,
+          "reward": -2.5353333950042725,
+          "sample_accuracy": 0.15610416677594185,
+          "sample_reward": -3.532290686607361,
+          "wm_bce": 0.25733390933275224,
+          "wm_state_mse": 0.004179069488309324,
+          "wm_reward_rmse": 9.247628141919456,
+          "credit_second_moment": 2.4704705920871346,
+          "entropy": 0.8498121719360352,
+          "norm": 8.003045924638261,
+          "real_queries": 96000,
+          "wm_queries": 384000,
+          "seconds": 9.165812144000029,
+          "peak_vram_mib": null
+        }
+      ],
+      "holdout": {
+        "accuracy": 0.2070000022649765,
+        "mae": 27.797000885009766,
+        "rmse": 67.93021392822266,
+        "reward": -2.7400500774383545
+      },
+      "wm_diagnostic": {
+        "wm_cf_rmse": 24.319931030273438,
+        "wm_cf_relative_mse": 0.8879601955413818,
+        "wm_cf_phi_mae": 3.7861549854278564,
+        "wm_cf_phi_relative_mae": 0.4667147099971771,
+        "wm_cf_bit_accuracy": 0.8035970330238342
+      }
+    },
+    {
+      "reward": "mse",
+      "credit": "terminal",
+      "seed": 1,
+      "history": [
+        {
+          "step": 250,
+          "accuracy": 0.07066666334867477,
+          "mae": 55.147335052490234,
+          "rmse": 159.88816833496094,
+          "reward": -255.64222717285156,
+          "sample_accuracy": 0.05889583360403776,
+          "sample_reward": -344.36319879913333,
+          "wm_bce": 0.2668080770969391,
+          "wm_state_mse": 0.009445680459961294,
+          "wm_reward_rmse": 4533.861332816757,
+          "credit_second_moment": 175962.38548770276,
+          "entropy": 1.4853631286621094,
+          "norm": 1267.9356420334043,
+          "real_queries": 48000,
+          "wm_queries": 192000,
+          "seconds": 4.274972132999665,
+          "peak_vram_mib": null
+        },
+        {
+          "step": 500,
+          "accuracy": 0.10533333569765091,
+          "mae": 43.10733413696289,
+          "rmse": 155.89793395996094,
+          "reward": -243.04164123535156,
+          "sample_accuracy": 0.06725000024586916,
+          "sample_reward": -308.087789932251,
+          "wm_bce": 0.22814824098348618,
+          "wm_state_mse": 0.004902911161072552,
+          "wm_reward_rmse": 3492.2009491206345,
+          "credit_second_moment": 0.05089583088899963,
+          "entropy": 1.3801623854637146,
+          "norm": 384.9083347280617,
+          "real_queries": 96000,
+          "wm_queries": 384000,
+          "seconds": 8.860533951999969,
+          "peak_vram_mib": null
+        }
+      ],
+      "holdout": {
+        "accuracy": 0.09350000321865082,
+        "mae": 44.10475158691406,
+        "rmse": 147.47605895996094,
+        "reward": -217.4918975830078
+      },
+      "wm_diagnostic": {
+        "wm_cf_rmse": 5802.220703125,
+        "wm_cf_relative_mse": 0.6845693588256836,
+        "wm_cf_phi_mae": 483.5745544433594,
+        "wm_cf_phi_relative_mae": 0.6599798202514648,
+        "wm_cf_bit_accuracy": 0.8654000163078308
+      }
+    },
+    {
+      "reward": "mse",
+      "credit": "shapley",
+      "seed": 1,
+      "history": [
+        {
+          "step": 250,
+          "accuracy": 0.07333333045244217,
+          "mae": 53.32533264160156,
+          "rmse": 160.1500701904297,
+          "reward": -256.48040771484375,
+          "sample_accuracy": 0.06064583344757557,
+          "sample_reward": -338.7527524909973,
+          "wm_bce": 0.26576309978961943,
+          "wm_state_mse": 0.00890356451459229,
+          "wm_reward_rmse": 4436.790887147753,
+          "credit_second_moment": 175958.26689781647,
+          "entropy": 1.4160888466835022,
+          "norm": 441.97267522596667,
+          "real_queries": 48000,
+          "wm_queries": 192000,
+          "seconds": 4.46274103199994,
+          "peak_vram_mib": null
+        },
+        {
+          "step": 500,
+          "accuracy": 0.08399999886751175,
+          "mae": 40.801334381103516,
+          "rmse": 140.64881896972656,
+          "reward": -197.8208770751953,
+          "sample_accuracy": 0.07595833367109299,
+          "sample_reward": -260.9320812301636,
+          "wm_bce": 0.21995859974622725,
+          "wm_state_mse": 0.004727321077138185,
+          "wm_reward_rmse": 3013.7633045473126,
+          "credit_second_moment": 0.6320930567560717,
+          "entropy": 1.2274837894439696,
+          "norm": 231.6025667101906,
+          "real_queries": 96000,
+          "wm_queries": 384000,
+          "seconds": 8.990902961999836,
+          "peak_vram_mib": null
+        }
+      ],
+      "holdout": {
+        "accuracy": 0.08574999868869781,
+        "mae": 42.24250030517578,
+        "rmse": 131.70510864257812,
+        "reward": -173.4623260498047
+      },
+      "wm_diagnostic": {
+        "wm_cf_rmse": 5838.08837890625,
+        "wm_cf_relative_mse": 0.6930592060089111,
+        "wm_cf_phi_mae": 486.0264587402344,
+        "wm_cf_phi_relative_mae": 0.6633261442184448,
+        "wm_cf_bit_accuracy": 0.86346435546875
+      }
+    },
+    {
+      "reward": "exact",
+      "credit": "terminal",
+      "seed": 2,
+      "history": [
+        {
+          "step": 250,
+          "accuracy": 0.5260000228881836,
+          "mae": 33.31133270263672,
+          "rmse": 146.96116638183594,
+          "reward": 0.5260000228881836,
+          "sample_accuracy": 0.17731249967217447,
+          "sample_reward": 0.17731249967217447,
+          "wm_bce": 0.3577634656429291,
+          "wm_state_mse": 0.013228714421391487,
+          "wm_reward_rmse": 0.3272873381257226,
+          "credit_second_moment": 0.1615416669100523,
+          "entropy": 1.2366236605644225,
+          "norm": 1.0,
+          "real_queries": 48000,
+          "wm_queries": 192000,
+          "seconds": 4.4717531999999665,
+          "peak_vram_mib": null
+        },
+        {
+          "step": 500,
+          "accuracy": 0.8713333606719971,
+          "mae": 8.994667053222656,
+          "rmse": 67.72626495361328,
+          "reward": 0.8713333606719971,
+          "sample_accuracy": 0.7502499985694885,
+          "sample_reward": 0.7502499985694885,
+          "wm_bce": 0.24134602251648904,
+          "wm_state_mse": 0.010708549248054623,
+          "wm_reward_rmse": 0.26757823256678404,
+          "credit_second_moment": 0.10825000000745058,
+          "entropy": 0.21291062086820603,
+          "norm": 1.0,
+          "real_queries": 96000,
+          "wm_queries": 384000,
+          "seconds": 8.883035670000027,
+          "peak_vram_mib": null
+        }
+      ],
+      "holdout": {
+        "accuracy": 0.8659999966621399,
+        "mae": 10.833499908447266,
+        "rmse": 97.1778335571289,
+        "reward": 0.8659999966621399
+      },
+      "wm_diagnostic": {
+        "wm_cf_rmse": 0.6751925945281982,
+        "wm_cf_relative_mse": 8.531986236572266,
+        "wm_cf_phi_mae": 0.18848896026611328,
+        "wm_cf_phi_relative_mae": 3.3278050422668457,
+        "wm_cf_bit_accuracy": 0.466064453125
+      }
+    },
+    {
+      "reward": "exact",
+      "credit": "shapley",
+      "seed": 2,
+      "history": [
+        {
+          "step": 250,
+          "accuracy": 0.5360000133514404,
+          "mae": 23.823999404907227,
+          "rmse": 85.94961547851562,
+          "reward": 0.5360000133514404,
+          "sample_accuracy": 0.18097916619479656,
+          "sample_reward": 0.18097916619479656,
+          "wm_bce": 0.3629636647105217,
+          "wm_state_mse": 0.013267609030008317,
+          "wm_reward_rmse": 0.3299468944320961,
+          "credit_second_moment": 0.16444133274257183,
+          "entropy": 1.2236676659584045,
+          "norm": 1.0,
+          "real_queries": 48000,
+          "wm_queries": 192000,
+          "seconds": 4.644023124000341,
+          "peak_vram_mib": null
+        },
+        {
+          "step": 500,
+          "accuracy": 0.9166666865348816,
+          "mae": 5.3433332443237305,
+          "rmse": 31.761350631713867,
+          "reward": 0.9166666865348816,
+          "sample_accuracy": 0.7471666655540466,
+          "sample_reward": 0.7471666655540466,
+          "wm_bce": 0.25725652545690536,
+          "wm_state_mse": 0.01080571011453867,
+          "wm_reward_rmse": 0.27583654294142146,
+          "credit_second_moment": 0.10279259883053601,
+          "entropy": 0.20230146469175816,
+          "norm": 1.0,
+          "real_queries": 96000,
+          "wm_queries": 384000,
+          "seconds": 9.157522447000247,
+          "peak_vram_mib": null
+        }
+      ],
+      "holdout": {
+        "accuracy": 0.9072499871253967,
+        "mae": 7.315249919891357,
+        "rmse": 53.16267395019531,
+        "reward": 0.9072499871253967
+      },
+      "wm_diagnostic": {
+        "wm_cf_rmse": 0.6414925456047058,
+        "wm_cf_relative_mse": 7.701548099517822,
+        "wm_cf_phi_mae": 0.18928740918636322,
+        "wm_cf_phi_relative_mae": 3.3419017791748047,
+        "wm_cf_bit_accuracy": 0.482666015625
+      }
+    },
+    {
+      "reward": "huber",
+      "credit": "terminal",
+      "seed": 2,
+      "history": [
+        {
+          "step": 250,
+          "accuracy": 0.12466666847467422,
+          "mae": 44.8466682434082,
+          "rmse": 163.3773956298828,
+          "reward": -4.440899848937988,
+          "sample_accuracy": 0.06827083335816861,
+          "sample_reward": -5.428509463310242,
+          "wm_bce": 0.30829818522930147,
+          "wm_state_mse": 0.008791336522437632,
+          "wm_reward_rmse": 14.017534670486693,
+          "credit_second_moment": 4.0270462005659935,
+          "entropy": 1.2257649223804474,
+          "norm": 2.9833777868071847,
+          "real_queries": 48000,
+          "wm_queries": 192000,
+          "seconds": 4.663155995000125,
+          "peak_vram_mib": null
+        },
+        {
+          "step": 500,
+          "accuracy": 0.21400000154972076,
+          "mae": 33.3206672668457,
+          "rmse": 116.28333282470703,
+          "reward": -3.292766809463501,
+          "sample_accuracy": 0.12837499983608722,
+          "sample_reward": -4.599695926189423,
+          "wm_bce": 0.26319222527742386,
+          "wm_state_mse": 0.003789443368092179,
+          "wm_reward_rmse": 11.61590763913005,
+          "credit_second_moment": 1.623497210159898,
+          "entropy": 0.7317699167728424,
+          "norm": 5.520684707310551,
+          "real_queries": 96000,
+          "wm_queries": 384000,
+          "seconds": 8.90207153700021,
+          "peak_vram_mib": null
+        }
+      ],
+      "holdout": {
+        "accuracy": 0.20374999940395355,
+        "mae": 33.33074951171875,
+        "rmse": 96.92609405517578,
+        "reward": -3.2932627201080322
+      },
+      "wm_diagnostic": {
+        "wm_cf_rmse": 21.01931381225586,
+        "wm_cf_relative_mse": 0.6632938385009766,
+        "wm_cf_phi_mae": 3.766627550125122,
+        "wm_cf_phi_relative_mae": 0.464307576417923,
+        "wm_cf_bit_accuracy": 0.807568371295929
+      }
+    },
+    {
+      "reward": "huber",
+      "credit": "shapley",
+      "seed": 2,
+      "history": [
+        {
+          "step": 250,
+          "accuracy": 0.12333333492279053,
+          "mae": 45.108001708984375,
+          "rmse": 163.32537841796875,
+          "reward": -4.46696662902832,
+          "sample_accuracy": 0.06920833334326744,
+          "sample_reward": -5.426802156448364,
+          "wm_bce": 0.30849057984352113,
+          "wm_state_mse": 0.008846144457347691,
+          "wm_reward_rmse": 14.031912641209294,
+          "credit_second_moment": 4.02715904250741,
+          "entropy": 1.2297735772132874,
+          "norm": 2.9363251585657806,
+          "real_queries": 48000,
+          "wm_queries": 192000,
+          "seconds": 4.412442092000219,
+          "peak_vram_mib": null
+        },
+        {
+          "step": 500,
+          "accuracy": 0.19466666877269745,
+          "mae": 31.582666397094727,
+          "rmse": 91.64675903320312,
+          "reward": -3.118000030517578,
+          "sample_accuracy": 0.13314583313465117,
+          "sample_reward": -4.183624021530151,
+          "wm_bce": 0.26257079011201856,
+          "wm_state_mse": 0.004369308311492205,
+          "wm_reward_rmse": 11.740718444013723,
+          "credit_second_moment": 1.999018263116479,
+          "entropy": 0.8827041616439819,
+          "norm": 8.136377661727193,
+          "real_queries": 96000,
+          "wm_queries": 384000,
+          "seconds": 8.851240299000438,
+          "peak_vram_mib": null
+        }
+      ],
+      "holdout": {
+        "accuracy": 0.18825000524520874,
+        "mae": 32.99100112915039,
+        "rmse": 88.1456069946289,
+        "reward": -3.258512496948242
+      },
+      "wm_diagnostic": {
+        "wm_cf_rmse": 23.369230270385742,
+        "wm_cf_relative_mse": 0.8198938965797424,
+        "wm_cf_phi_mae": 3.8070576190948486,
+        "wm_cf_phi_relative_mae": 0.4692913293838501,
+        "wm_cf_bit_accuracy": 0.8070312738418579
+      }
+    },
+    {
+      "reward": "mse",
+      "credit": "terminal",
+      "seed": 2,
+      "history": [
+        {
+          "step": 250,
+          "accuracy": 0.07133333384990692,
+          "mae": 48.85466766357422,
+          "rmse": 164.82212829589844,
+          "reward": -271.663330078125,
+          "sample_accuracy": 0.05831250001490116,
+          "sample_reward": -358.9761159210205,
+          "wm_bce": 0.27333210068941116,
+          "wm_state_mse": 0.010234274005517364,
+          "wm_reward_rmse": 4242.58547327211,
+          "credit_second_moment": 543.341332349313,
+          "entropy": 1.5679859662055968,
+          "norm": 1488.2540411300342,
+          "real_queries": 48000,
+          "wm_queries": 192000,
+          "seconds": 4.251658493000377,
+          "peak_vram_mib": null
+        },
+        {
+          "step": 500,
+          "accuracy": 0.07533333450555801,
+          "mae": 48.231998443603516,
+          "rmse": 164.0408935546875,
+          "reward": -269.0941162109375,
+          "sample_accuracy": 0.06502083348482847,
+          "sample_reward": -374.0178134460449,
+          "wm_bce": 0.2352798708677292,
+          "wm_state_mse": 0.004918715986423195,
+          "wm_reward_rmse": 4313.431269777885,
+          "credit_second_moment": 0.8488466617163504,
+          "entropy": 1.5060963034629822,
+          "norm": 1027.0841179711397,
+          "real_queries": 96000,
+          "wm_queries": 384000,
+          "seconds": 8.704258607000156,
+          "peak_vram_mib": null
+        }
+      ],
+      "holdout": {
+        "accuracy": 0.07000000029802322,
+        "mae": 49.20375061035156,
+        "rmse": 155.85992431640625,
+        "reward": -242.92312622070312
+      },
+      "wm_diagnostic": {
+        "wm_cf_rmse": 6308.2294921875,
+        "wm_cf_relative_mse": 0.809177815914154,
+        "wm_cf_phi_mae": 457.3586730957031,
+        "wm_cf_phi_relative_mae": 0.6242005228996277,
+        "wm_cf_bit_accuracy": 0.8668038249015808
+      }
+    },
+    {
+      "reward": "mse",
+      "credit": "shapley",
+      "seed": 2,
+      "history": [
+        {
+          "step": 250,
+          "accuracy": 0.07466666400432587,
+          "mae": 48.32866668701172,
+          "rmse": 165.87542724609375,
+          "reward": -275.1465759277344,
+          "sample_accuracy": 0.05820833336561918,
+          "sample_reward": -359.8373302383423,
+          "wm_bce": 0.2727972264885902,
+          "wm_state_mse": 0.010251276452094317,
+          "wm_reward_rmse": 4234.529815188772,
+          "credit_second_moment": 543.3485171168556,
+          "entropy": 1.5631340012550354,
+          "norm": 1489.670650100456,
+          "real_queries": 48000,
+          "wm_queries": 192000,
+          "seconds": 4.453513010999814,
+          "peak_vram_mib": null
+        },
+        {
+          "step": 500,
+          "accuracy": 0.1066666692495346,
+          "mae": 50.49533462524414,
+          "rmse": 152.2954559326172,
+          "reward": -231.9390411376953,
+          "sample_accuracy": 0.06375000016391277,
+          "sample_reward": -364.7391092262268,
+          "wm_bce": 0.2343332080245018,
+          "wm_state_mse": 0.004874480448663235,
+          "wm_reward_rmse": 4221.0651879681,
+          "credit_second_moment": 0.47407127571804447,
+          "entropy": 1.437232846736908,
+          "norm": 602.9466336666721,
+          "real_queries": 96000,
+          "wm_queries": 384000,
+          "seconds": 8.941721340000186,
+          "peak_vram_mib": null
+        }
+      ],
+      "holdout": {
+        "accuracy": 0.08950000256299973,
+        "mae": 51.979251861572266,
+        "rmse": 146.670654296875,
+        "reward": -215.12281799316406
+      },
+      "wm_diagnostic": {
+        "wm_cf_rmse": 6176.544921875,
+        "wm_cf_relative_mse": 0.7757471799850464,
+        "wm_cf_phi_mae": 456.6220703125,
+        "wm_cf_phi_relative_mae": 0.623195230960846,
+        "wm_cf_bit_accuracy": 0.8668997883796692
+      }
+    }
+  ]
+}

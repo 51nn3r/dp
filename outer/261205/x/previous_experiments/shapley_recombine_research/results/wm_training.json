@@ -1,0 +1,100 @@
+{
+  "config": {
+    "ops": [
+      3
+    ],
+    "steps": 400,
+    "seeds": [
+      0
+    ],
+    "modes": [
+      "independent"
+    ],
+    "actors": 4,
+    "batch": 64,
+    "width": 64,
+    "perms": 2,
+    "wm_chunk": 64,
+    "replay": 64,
+    "lr": 0.001,
+    "teacher": 0.5,
+    "diversity": 0.05,
+    "ent": 0.015,
+    "every": 200,
+    "test": 1000,
+    "holdout": 3000,
+    "threads": 1,
+    "device": "auto",
+    "out": "/mnt/data/recombine_cv_wm",
+    "save": true,
+    "diagnostic_only": false,
+    "diagnostic_batches": 100,
+    "diagnostic_batch": 256
+  },
+  "runs": [
+    {
+      "n": 3,
+      "seed": 0,
+      "kind": "independent",
+      "history": [
+        {
+          "step": 200,
+          "accuracy": 0.5952500104904175,
+          "oracle": 0.7580000162124634,
+          "actor_accuracy": [
+            0.6119999885559082,
+            0.6060000061988831,
+            0.5619999766349792,
+            0.6010000109672546
+          ],
+          "original": 0.14181640625,
+          "proposal": 0.1440234375,
+          "rescue_rate": 0.07334688135063311,
+          "rescue_count": 2346,
+          "rescue_opportunities": 31985,
+          "improved": 0.08986328125,
+          "wm_loss": 0.3180213612318039,
+          "best_real": 0.50203125,
+          "teacher_fraction": 0.36021484375,
+          "real_queries": 102400,
+          "wm_queries": 204800,
+          "seconds": 4.4577402200002325
+        },
+        {
+          "step": 400,
+          "accuracy": 0.9607499837875366,
+          "oracle": 0.9700000286102295,
+          "actor_accuracy": [
+            0.9610000252723694,
+            0.9509999752044678,
+            0.9639999866485596,
+            0.9670000076293945
+          ],
+          "original": 0.72529296875,
+          "proposal": 0.7279296875,
+          "rescue_rate": 0.21981223696989316,
+          "rescue_count": 679,
+          "rescue_opportunities": 3089,
+          "improved": 0.12119140625,
+          "wm_loss": 0.2925850377045572,
+          "best_real": 0.95609375,
+          "teacher_fraction": 0.23080078125,
+          "real_queries": 204800,
+          "wm_queries": 409600,
+          "seconds": 9.200590350999846
+        }
+      ],
+      "holdout": {
+        "accuracy": 0.9741666913032532,
+        "oracle": 0.9823333621025085,
+        "selected": 0.9739999771118164,
+        "per_actor": [
+          0.9739999771118164,
+          0.9733333587646484,
+          0.9753333330154419,
+          0.9739999771118164
+        ]
+      }
+    }
+  ]
+}
