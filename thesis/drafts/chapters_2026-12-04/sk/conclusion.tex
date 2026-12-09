@@ -1,0 +1,66 @@
+\chapter{Záver}\label{chap:conclusion}
+
+Táto práca preniesla priraďovanie zásluh založené na Shapleyho hodnotách z doúčania jazykových modelov na agenta,
+ktorý sa učí model sveta svojho prostredia, v duchu algoritmu Dreamer. Rozhodnutia epizódy, alebo ich segmenty, sú
+hráčmi kooperatívnej hry; hodnotou koalície je zmena terminálnej odmeny, ktorú predpovie vlastný model sveta agenta,
+keď sa rozhodnutia koalície nahradia bazálnymi; a Shapleyho hodnoty, odhadnuté z $M$ náhodných poradí, dajú každému
+rozhodnutiu vlastný kredit namiesto spoločnej terminálnej odmeny. Vo vnútri algoritmu Dreamer sa kredity stávajú
+cieľmi odmeny modelu sveta a aktér sa z nich učí v predstavách. Na rozdiel od SCAR metóda nepotrebuje model odmeny
+čiastočných odpovedí a na rozdiel od kontrafaktuálneho Shapleyho kreditu nepotrebuje simulátor, ktorý sa dá vrátiť do
+skoršieho stavu: všetko, čo používa, sa naučí z vlastných epizód a odmien agenta.
+
+\section*{Zistenia}
+
+\begin{enumerate}
+  \item Pri samotnej terminálnej odmene trénuje navrhovaný kredit lepšiu politiku ako samotná terminálna odmena
+        (skupinová základná hodnota ako v GRPO) aj ako ručné tvarovanie odmeny pre jednotlivé rozhodnutia: na úlohe
+        Rytieri a klamári s dvoma ľuďmi 0.85 oproti 0.53 a 0.50, lepšie v každom z piatich seedov, a ako jediné
+        nastavenie dosiahne presnosť 0.75 v každom seede.
+  \item Segmentácia je dôležitejšia ako počet vzoriek. Hráči z dvoch rozhodnutí fungujú v každom seede; hráči z
+        jednotlivých rozhodnutí nedajú nič navyše oproti terminálnej odmene, hoci ich kredit má správne znamienko
+        približne rovnako často; hrubší hráči fungujú v priemere, ale občas zlyhajú. S dvojicami funguje každý počet
+        poradí od 2 do 16 a viac poradí robí výsledok o niečo lepším a stabilnejším.
+  \item Časť zisku pochádza zo samotného naučeného kritika; kontrafaktuálny rozklad k nemu pridáva, najzreteľnejšie v
+        spoľahlivosti naprieč seedmi.
+  \item Tá istá hra rozhoduje, ktoré z vlastných navrhnutých úprav si učiaci sa systém ponechá: Shapleyho prijímanie
+        urobilo z neúspešného variantu systému, ktorý počíta krok za krokom, väčšinou fungujúci variant (5 z 8 behov
+        oproti 0 z 8).
+\end{enumerate}
+
+\section*{Obmedzenia}
+
+\begin{itemize}
+  \item Úlohy sú malé a syntetické a modely sú malé. Úplný systém vo vnútri algoritmu Dreamer je implementovaný, no s
+        viackrokovými latentnými rolloutmi bežal iba v prvom pilotnom experimente, v jednom seede. V kontrolovaných
+        úlohách rozhodnutia nemenia stav prostredia pred koncom epizódy, takže model sveta sa používa vo svojej
+        jednokrokovej forme, ako overovač naučený z vlastnej skúsenosti agenta.
+  \item Zisk je najzreteľnejší tam, kde je odpoveď krátka; pri väčších hádankách zostáva každý režim nízko a rozklad
+        nedokáže vytvoriť signál, ktorý terminálny výsledok neobsahuje.
+  \item Zisk bol meraný s aktualizáciou gradientom politiky. Pri inom pravidle aktualizácie, ktoré používa kredit ako
+        cieľ, dosiahla samotná terminálna odmena vyššiu presnosť a kredit nehral žiadnu úlohu.
+  \item Bazálnym rozhodnutím je prevrátenie binárneho rozhodnutia. Rozhodnutia s viacerými možnosťami potrebujú
+        základnú politiku a iba nový výber podľa vlastnej politiky agenta nesie záruku, že očakávaný gradient
+        politiky sa nezmení.
+  \item Päť seedov na hlavný variant oddelí navrhovaný kredit od terminálnej odmeny, ale nie štatisticky významne od
+        kontroly s kritikom, ani $M = 16$ od $M = 8$.
+\end{itemize}
+
+\section*{Budúca práca}
+
+\begin{itemize}
+  \item \emph{Prostredia s dynamikou}, v ktorých musí model sveta rozvinúť upravené akcie dopredu v latentnom
+        priestore, aby sa metóda otestovala s úplným modelom sveta algoritmu Dreamer, a nie s jeho jednokrokovou
+        formou.
+  \item \emph{Vlastná politika ako základ a prehrávanie šumu v modeli sveta}, ktoré by preniesli záruky
+        kontrafaktuálneho Shapleyho kreditu na naučený model, a otázka, akú veľkú chybu modelu sveta tieto záruky
+        znesú.
+  \item \emph{Prečo hráči z jednotlivých rozhodnutí zlyhávajú}, hoci znamienko ich kreditu je správne rovnako často
+        ako pri dvojiciach; kandidátmi sú veľkosť kreditu v porovnaní s chybou modelu sveta a vzájomné rušenie
+        kreditov v rámci jednej nesprávnej odpovede.
+  \item \emph{Volania modulov}: agent, ktorého expertmi sú aj nediferencovateľné programy, napríklad SAT riešič alebo
+        kalkulačka. Otázky, ktoré im kladie, sú diskrétne, takže k nim sa nedostane žiadny gradient a ich kredit musí
+        pochádzať z kontrafaktuálneho vyhodnotenia. Prvé experimenty ukazujú potenciál aj ťažkosti: keď sú správne
+        otázky zadané, zvyšok systému sa naučí používať odpovede riešiča približne za 1\,000 aktualizácií a vyrieši
+        hádanky o rytieroch a klamároch každej veľkosti, aj takej, ktorú v tréningu nevidel (osem ľudí: 1.00 oproti
+        0.06 bez riešiča); naučiť sa, ktoré otázky klásť, zostáva otvorené.
+\end{itemize}

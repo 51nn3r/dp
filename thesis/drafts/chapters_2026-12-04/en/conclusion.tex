@@ -1,0 +1,64 @@
+\chapter{Conclusion}\label{chap:conclusion}
+
+This thesis transferred Shapley-based credit assignment from the fine-tuning of language models to an agent that
+learns a world model of its environment, in the spirit of Dreamer. The decisions of an episode, or segments of them,
+are players in a cooperative game; the worth of a coalition is the change of the terminal reward that the agent's own
+world model predicts when the coalition's decisions are replaced by baseline decisions; and the Shapley values,
+estimated from $M$ random orders, give every decision its own credit in place of the shared terminal reward. Inside
+Dreamer the credits become the reward targets of the world model, and the actor learns from them in imagination. Unlike
+SCAR, the method needs no reward model of partial answers, and unlike counterfactual Shapley credit it needs no
+resettable simulator: everything it uses is learned from the agent's own episodes and rewards.
+
+\section*{Findings}
+
+\begin{enumerate}
+  \item With a terminal reward only, the proposed credit trains a better policy than the terminal reward alone (a
+        GRPO-style group baseline) and than manual per-decision shaping: on Knights and Knaves with two people 0.85
+        against 0.53 and 0.50, better in every one of five seeds, and the only setting that reaches an accuracy of
+        0.75 in every seed.
+  \item The segmentation matters more than the number of samples. Players of two decisions work in every seed;
+        single-decision players give nothing over the terminal reward, although the sign of their credit is right
+        about as often; coarser players work on average but fail occasionally. With pairs, every number of orders
+        from 2 to 16 works, and more orders make the result slightly better and steadier.
+  \item Part of the gain comes from the learned critic itself; the counterfactual decomposition adds to it, most
+        clearly in its reliability across seeds.
+  \item The same game decides which of a learner's own proposed edits to keep: Shapley acceptance turned a failing
+        variant of a step-by-step learner into a mostly working one (5 of 8 runs against 0 of 8).
+\end{enumerate}
+
+\section*{Limitations}
+
+\begin{itemize}
+  \item The tasks are small and synthetic and the models are small. The full pipeline inside Dreamer is implemented,
+        but with multi-step latent rollouts it was run only in the first pilot, in one seed. In the controlled tasks
+        the decisions do not change the state of the environment before the end of the episode, so the world model is
+        used in its one-step form, as a verifier learned from the agent's own experience.
+  \item The gain is clearest where the answer is short; on larger puzzles every regime stays low, and the
+        decomposition cannot create a signal that the terminal outcome does not contain.
+  \item The gain was measured with the policy-gradient update. With a different update rule, which uses the credit
+        as a target, the terminal reward alone reached a higher accuracy and the credit made no difference.
+  \item The baseline decision is a flip of a binary decision. Decisions with more options need a baseline policy,
+        and only a redraw from the agent's own policy carries the guarantee that the expected policy gradient is
+        unchanged.
+  \item Five seeds per main arm separate the proposed credit from the terminal reward, but not significantly from the
+        critic control, nor $M = 16$ from $M = 8$.
+\end{itemize}
+
+\section*{Future work}
+
+\begin{itemize}
+  \item \emph{Environments with dynamics}, in which the world model has to roll the modified actions forward in
+        latent space, so that the method is tested with the full Dreamer world model rather than its one-step form.
+  \item \emph{A self-baseline and the replay of noise in the world model}, bringing the guarantees of counterfactual
+        Shapley credit to a learned model, and the question of how large an error of the world model these
+        guarantees tolerate.
+  \item \emph{Why single-decision players fail} although the sign of their credit is right as often as with pairs;
+        candidates are the size of the credit relative to the error of the world model, and credits cancelling
+        within one wrong answer.
+  \item \emph{Module calls}: an agent whose experts include non-differentiable programs, such as a SAT solver or a
+        calculator. The questions it asks them are discrete, so no gradient reaches them, and their credit has to
+        come from counterfactual evaluation. First experiments show the potential and the difficulty: when the right
+        questions are given, the rest of the system learns to use the solver's answers in about 1,000 updates and
+        solves Knights and Knaves puzzles of every size, including sizes not seen in training (eight people: 1.00
+        against 0.06 without the solver); learning which questions to ask remains open.
+\end{itemize}
