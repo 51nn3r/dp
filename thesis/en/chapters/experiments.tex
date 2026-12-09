@@ -1,1 +1,388 @@
 \chapter{Experiments}\label{chap:experiments}
+
+This chapter evaluates the proposed method. It answers four questions:
+\begin{itemize}
+  \item[Q1.] With a terminal reward only, does the Shapley credit computed by the agent's own world model train a
+             policy better than the terminal reward alone and better than manual reward shaping?
+  \item[Q2.] How do the number of sampled orders $M$ and the size of the players (the segmentation) change the
+             result?
+  \item[Q3.] Does the gain come from the counterfactual decomposition, or simply from having a learned critic?
+  \item[Q4.] Can the same game decide which of a learner's own proposed edits to keep?
+\end{itemize}
+Q1--Q3 are answered on a reasoning puzzle with a terminal reward (Sections~\ref{sec:e-kk}--\ref{sec:e-limits}), Q4
+on a task in which a learner rewrites its memory cells step by step (Section~\ref{sec:e-reg}).
+Section~\ref{sec:e-pilot} reports the first pilot, and Section~\ref{sec:e-discussion} discusses the results and their
+limits.
+
+\section{Task 1: Knights and Knaves with a terminal reward}\label{sec:e-kk}
+
+\paragraph{The puzzle.}
+In a Knights and Knaves puzzle~\cite{smullyan1978} each of $N$ people is either a knight, who always tells the truth,
+or a knave, who always lies, and each makes one statement about the others or about themselves. The task is to tell
+who is who. In the generator used here every statement has one of six forms -- \textsc{is}~$A$, \textsc{not}~$A$,
+$A$~\textsc{and}~$B$, $A$~\textsc{or}~$B$, $A$~\textsc{implies}~$B$, $A$~\textsc{iff}~$B$ -- over atoms of the form
+``$X$ is a knight'' or ``$X$ is a knave''. All $2^N$ assignments are checked, and only puzzles with exactly one
+consistent assignment are kept. The puzzle is given as a sequence of tokens, seven per person (the speaker's name,
+\textsc{says}, the operator, and two atoms, padded for one-atom statements). Names and statement identifiers are drawn
+at random for every puzzle, so the agent cannot memorise people or positions.
+
+\paragraph{The episode.}
+The agent answers ``knight'' or ``knave'' for every person: $N$ binary decisions made together as one answer. The
+environment returns $R = 1$ if the whole answer is right and $R = 0$ otherwise, and nothing else -- in particular no
+information about which persons were answered correctly.
+
+\paragraph{Why this task.}
+The task has the properties that make credit assignment hard and that the method is designed for. The statements tie
+the answers together, so decisions interact: a single right answer can belong to a wrong assignment, and fixing one
+wrong answer does not make the whole answer right if another one is wrong. The reward comes from a checker that judges
+only complete answers. The number of people $N$ controls the number of decisions and the difficulty, and the right
+answer is known exactly, so every regime can be evaluated without noise in the evaluation.
+
+\section{Setup}\label{sec:e-setup}
+
+\paragraph{Policy.}
+The policy is a transformer encoder with four layers of width 64 (203k parameters) that reads the puzzle tokens and
+gives, at the name token of every speaker, the probability that this person is a knight. The decisions are sampled
+independently from these probabilities.
+
+\paragraph{Training.}
+Every update uses 64 puzzles and $G = 4$ answers sampled for each puzzle; the number of people $N$ is drawn uniformly
+from 2 to 5 for every batch. Each decision is replaced by a uniformly random one with probability
+$\varepsilon = 0.2$, the entropy bonus is $\beta_H = 0.01$, and the policy is trained by AdamW with learning rate
+$5 \cdot 10^{-4}$, a warm-up of 500 updates, cosine decay and gradient clipping at 1.0, for 30,000 updates. All of this
+is shared by every regime of Table~\ref{tab:regimes}.
+
+\paragraph{World model.}
+The world model, used by the Shapley regime and by the two controls, is a transformer encoder with three layers of
+width 64. It reads the puzzle tokens with the agent's answer embedded at the name token of every person, averages the
+outputs, and predicts the logit of $R = 1$. It is trained online by Equation~\eqref{eq:wm-loss}, one AdamW step
+(learning rate $5 \cdot 10^{-4}$) per update on the current batch, before the credits are computed. Unless stated
+otherwise the Shapley regime uses $M = 8$ orders.
+
+\paragraph{Evaluation.}
+Every 1,000 updates the policy answers 1,000 fresh puzzles for every size from 2 to 8 people (the same test puzzles
+for every run), greedily, without exploration. Accuracy is the share of puzzles whose whole answer is right. The final
+accuracy after 30,000 updates is reported; the main arms were run with five seeds (0--4), manual shaping with four and
+the one-change-at-a-time control with two. Differences between arms are tested by a one-sided exact Mann--Whitney test
+on the final accuracies of the seeds at 2 people.
+
+\section{Results: the three regimes}\label{sec:e-regimes}
+
+Table~\ref{tab:e-regimes} and Figure~\ref{fig:e-regimes} give the final accuracy at 2 people for every seed, and the
+mean over seeds at 2 to 5 people.
+
+\begin{table}[ht]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lccc@{}}
+    \toprule
+    Credit & 2 people, seeds 0--4 & mean, 2 people & mean, 2/3/4/5 people \\
+    \midrule
+    terminal only (GRPO-style)       & 0.45 0.60 0.55 0.56 0.50 & 0.53 & 0.53 / 0.36 / 0.22 / 0.14 \\
+    manual shaping (4 seeds)         & 0.45 0.46 0.59 0.50      & 0.50 & 0.50 / 0.32 / 0.20 / 0.13 \\
+    \midrule
+    control: critic                  & 0.88 0.53 0.87 0.57 0.69 & 0.71 & 0.71 / 0.46 / 0.27 / 0.18 \\
+    control: one change (2 seeds)    & 0.61 0.49                & 0.55 & -- \\
+    \midrule
+    Shapley, single decisions        & 0.55 0.51 0.57 0.53 0.67 & 0.56 & 0.56 / 0.35 / 0.22 / 0.14 \\
+    Shapley, pairs                   & 0.84 0.93 0.88 0.76 0.84 & \textbf{0.85} & 0.85 / 0.53 / 0.32 / 0.21 \\
+    Shapley, groups of 3             & 1.00 1.00 0.50 0.91 1.00 & 0.88 & 0.88 / 0.53 / 0.31 / 0.20 \\
+    Shapley, whole answer            & 0.99 1.00 0.46 1.00 0.89 & 0.87 & 0.87 / 0.52 / 0.31 / 0.21 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Knights and Knaves with a terminal reward: final accuracy (whole answer right) after 30,000 updates.
+           Shapley credit with $M = 8$ orders.}
+  \label{tab:e-regimes}
+\end{table}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{ps2/kk_terminal_credit.png}
+  \caption{Final accuracy at 2 people for every credit; dots are seeds, bars are means.}
+  \label{fig:e-regimes}
+\end{figure}
+
+\paragraph{Q1: Shapley credit against the terminal reward and against shaping.}
+With pairs of decisions as players, the Shapley credit reaches 0.85 at 2 people against 0.53 for the terminal reward
+alone and 0.50 for manual shaping. It is better than the terminal reward in every seed: all five seeds of the Shapley
+credit are above all five seeds of the terminal reward (one-sided Mann--Whitney $p = 1/252 = 0.004$), and all five are
+above all four seeds of shaping ($p = 0.008$). The advantage holds at every puzzle size, although it shrinks in
+absolute terms as the puzzles get harder: 0.53 against 0.36 at 3 people, 0.21 against 0.14 at 5.
+
+\paragraph{Why shaping does not help.}
+Manual shaping receives the true correctness of every decision -- information that no other regime gets -- and is
+no better than the terminal reward. A likely reason is that rewarding each person's answer on its own ignores that
+the statements tie the answers together: a locally right answer can still belong to a wrong assignment, and a
+per-decision reward that is right locally is not a decomposition of the terminal reward.
+
+\paragraph{Q3: the critic and the decomposition.}
+The world model alone, used as a critic without any counterfactual, already helps on average (0.71; above the
+terminal reward with $p = 0.048$), but unevenly: it is clearly above the range of the terminal reward in three seeds
+and at its level in the other two. Part of the gain of the Shapley credit thus comes from the learned critic itself,
+whose prediction is a smoother signal than a reward of 0 or 1. The counterfactual decomposition adds to it: with pairs
+the credit is higher on average (0.85 against 0.71) and good in every seed. At five seeds this difference is not
+significant (one-sided Mann--Whitney $p = 0.12$); the clearer difference is in stability across seeds
+(Section~\ref{sec:e-speed}). Asking about one change at a time does not help (0.55 in two seeds), as expected from the
+interactions between decisions discussed in Section~\ref{sec:m-game}.
+
+\section{Ablation: segmentation}\label{sec:e-seg}
+
+The size of the players decides whether the Shapley credit works (Table~\ref{tab:e-regimes}, Figure~\ref{fig:e-seg}).
+With single decisions as players the credit is no better than the terminal reward (0.56 against 0.53, $p = 0.29$).
+Pairs of decisions are the only setting that is good in every seed. Coarser players -- groups of three, or a single
+player for the whole answer -- are as good on average (0.88 and 0.87) and reach 1.00 in three seeds, but each fails in
+one seed of five (0.50 and 0.46).
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.85\textwidth]{ps2/kk_segmentation.png}
+  \caption{Accuracy by puzzle size for different players of the Shapley game (mean of five seeds).}
+  \label{fig:e-seg}
+\end{figure}
+
+\paragraph{How often the sign of the credit is right.}
+A natural explanation for the failure of single decisions would be that their credit is less often of the right sign.
+The training logs allow a check: a decision that differs from the true answer should receive a negative credit.
+Table~\ref{tab:e-sign} gives the share of decisions with a non-zero credit whose sign is right.
+
+\begin{table}[ht]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lccc@{}}
+    \toprule
+    Credit & updates $\le$ 5k & updates $>$ 25k & non-zero credits ($>$ 25k) \\
+    \midrule
+    control: critic                  & 0.56 & 0.64 & 0.62 \\
+    control: one change (2 seeds)    & 0.59 & 0.71 & 0.88 \\
+    Shapley, single decisions        & 0.66 & 0.80 & 0.97 \\
+    Shapley, pairs, $M = 2 / 8 / 16$ & 0.60 / 0.65 / 0.65 & 0.80 / 0.85 / 0.80 & 0.75 / 0.84 / 0.86 \\
+    Shapley, groups of 3             & 0.65 & 0.79 & 0.86 \\
+    Shapley, whole answer            & 0.62 & 0.77 & 0.85 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Share of decisions whose credit has the right sign (negative for a wrong decision, positive for a right
+           one), among decisions with a non-zero credit; mean over seeds.}
+  \label{tab:e-sign}
+\end{table}
+
+The sign is right about as often with single decisions as with pairs (0.80 against 0.80--0.85 late in training, 0.66
+against 0.65 early), and in both cases far more often than with the critic. The sign alone therefore does not explain
+why single-decision players fail. The explanation remains open; two candidates are the size of the credit (flipping
+one decision changes the world model's prediction little, so the credit is small and noisy relative to its error),
+and the credits of the decisions of one wrong answer partly cancelling each other in the policy update.
+
+\section{Ablation: number of orders}\label{sec:e-M}
+
+With pairs as players, the number of sampled orders was varied from 2 to 16 (Table~\ref{tab:e-M},
+Figure~\ref{fig:e-M}).
+
+\begin{table}[ht]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}cccc@{}}
+    \toprule
+    $M$ & 2 people, seeds 0--4 & mean, 2/3/4/5 people & wall time per run \\
+    \midrule
+    2  & 0.94 0.88 0.65 0.80 0.97 & 0.85 / 0.52 / 0.31 / 0.19 & 970--1,590\,s \\
+    4  & 0.85 0.71 0.76 0.70 0.90 & 0.78 / 0.46 / 0.28 / 0.18 & 1,090--1,850\,s \\
+    8  & 0.84 0.93 0.88 0.76 0.84 & 0.85 / 0.53 / 0.32 / 0.21 & 1,840--3,000\,s \\
+    16 & 0.94 0.94 0.96 0.82 0.91 & 0.91 / 0.55 / 0.33 / 0.21 & 1,910--2,820\,s \\
+    \bottomrule
+  \end{tabular}
+  \caption{Number of sampled orders $M$, players = pairs of decisions. Wall times were measured on a shared GPU and
+           show the cost only roughly; the terminal reward alone took 550--830\,s.}
+  \label{tab:e-M}
+\end{table}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.85\textwidth]{ps2/kk_orders_M.png}
+  \caption{Accuracy at 2 people for different numbers of sampled orders $M$ (players = pairs); dots are seeds.}
+  \label{fig:e-M}
+\end{figure}
+
+Every $M$ beats the terminal reward in every seed; already with $M = 2$ all five seeds are above all five seeds of
+the terminal reward ($p = 0.004$). $M = 16$ gives the best and steadiest result (0.91, every seed at least 0.82), but at
+five seeds it is not significantly better than $M = 8$ ($p = 0.075$), and $M = 4$ is slightly worse than $M = 2$ on
+average. With single decisions as players more orders did not help (two seeds: 0.43 and 0.55 with $M = 2$, 0.55 and
+0.51 with $M = 8$). The segmentation decides whether the credit works; the number of orders only refines it. Since the
+cost grows linearly with $M$, a small $M$ with a good segmentation is the practical choice.
+
+\section{Learning speed and stability}\label{sec:e-speed}
+
+Table~\ref{tab:e-speed} summarises the test curves at 2 people: how many seeds reach an accuracy of 0.75 and when,
+the mean accuracy over the whole curve (a measure of speed), the spread of the final accuracy across seeds, and the
+largest drop from a peak (a measure of collapse).
+
+\begin{table}[ht]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    Credit & seeds reaching 0.75 (at update) & mean over curve & sd of final & largest drop \\
+    \midrule
+    terminal only                & 0/5 & 0.48 & 0.05 & 0.03 \\
+    manual shaping               & 0/4 & 0.45 & 0.05 & 0.02 \\
+    control: critic              & 2/5 (14k, 15k) & 0.58 & 0.15 & 0.11 \\
+    Shapley, single decisions    & 0/5 & 0.49 & 0.06 & 0.07 \\
+    Shapley, pairs, $M = 2$      & 4/5 (10k, 11k, 12k, 17k) & 0.70 & 0.11 & 0.08 \\
+    Shapley, pairs, $M = 8$      & 5/5 (9k, 12k, 13k, 15k, 25k) & 0.71 & 0.06 & 0.07 \\
+    Shapley, pairs, $M = 16$     & 5/5 (9k, 12k, 12k, 14k, 17k) & 0.74 & 0.05 & 0.08 \\
+    Shapley, groups of 3         & 4/5 (5k, 6k, 9k, 16k) & 0.74 & 0.19 & 0.15 \\
+    Shapley, whole answer        & 4/5 (4k, 7k, 11k, 15k) & 0.74 & 0.21 & 0.07 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Learning speed and stability at 2 people (test every 1,000 updates). ``Largest drop'' is the largest fall
+           of the test accuracy from an earlier peak, maximum over seeds.}
+  \label{tab:e-speed}
+\end{table}
+
+Neither the terminal reward nor manual shaping reaches 0.75 in any seed within 30,000 updates. With pairs as players
+the Shapley credit reaches it in every seed (median about 13,000 updates with $M = 8$ and 12,000 with $M = 16$), and
+its final accuracy varies across seeds as little as that of the terminal reward (standard deviation 0.05--0.06).
+Coarser players are faster when they work (medians of 7,500 and 9,000 updates) but fail in one seed of five, which
+shows in their spread (0.19--0.21). The critic reaches 0.75 in only two seeds. No regime collapses after it has
+learned: the largest fall from a peak is at most 0.15.
+
+\section{The update rule}\label{sec:e-update}
+
+With the alternative update of Section~\ref{sec:m-train}, in which the credit is used as a target rather than as a
+weight, every credit -- terminal only, shaping, one change at a time, and Shapley with $M = 2$ or 8 and players of
+one, two or three decisions -- reaches the same level in both seeds tested: 1.00 / 0.61--0.64 / 0.37--0.40 /
+0.24--0.27 at 2 / 3 / 4 / 5 people. This level is higher than that of any regime trained with the policy gradient
+(at 2 people 1.00 against 0.85 for the Shapley credit with pairs), and with this update the credit makes no
+difference: the terminal reward alone does as well as the Shapley credit. A plausible reason is that the target
+update does not suffer from the vanishing gradient of confidently wrong decisions, which slows every policy-gradient
+regime, so that even the crude signal of the terminal reward suffices for the level this task allows without labels.
+The comparison of the regimes in this chapter is made with the policy gradient, the update for which the regimes are
+defined; but the result limits the claim: on this task, a different update rule gains more than a better credit.
+Whether the Shapley credit helps on top of such an update in harder tasks is open.
+
+\section{Limits on larger puzzles}\label{sec:e-limits}
+
+At 4 and 5 people every regime stays low (0.13--0.33). The gain of the Shapley credit is clearest where the answer is
+short; with more people the terminal reward on a whole answer is rarely 1 for a policy that has not yet learned, and
+there is little signal to redistribute. For comparison, the same transformer trained by supervised learning on the
+right answers, with the same number of updates (30,000, batches of 256 puzzles), reaches 0.52--0.61 at 5 people. A terminal reward on whole answers is
+a much weaker signal than labels, and redistributing it does not close that gap.
+
+\section{Task 2: Shapley acceptance of a learner's own edits}\label{sec:e-reg}
+
+\paragraph{Task.}
+The input is a sequence of elements of the symmetric group $S_3$ (six permutations of three objects), and the
+answer is their product. Products of arbitrary length can be computed by a system that updates its state once per
+input element, which makes the task a test of step-by-step computation. Training sequences have lengths 1 to 16; the
+system is tested at lengths 16, 32 and 64, and a run counts as solved when its accuracy is at least 0.99 at all three.
+
+\paragraph{System and regimes.}
+The learner is the cell system of Section~\ref{sec:m-accept}: one step function of 42k parameters rewrites the
+memory cells once per input element, and the only learning signal is the loss of the final answer. Edits are carried
+back from the end by the learned inverse of the step function. Three ways of using them are compared: accepting every
+edit with a large step (0.5) or a small step (0.1), and accepting an edit only when its Shapley value is positive, with
+$M = 4, 8$ or 16 orders and single steps or pairs of steps as players.
+
+\begin{table}[ht]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lcc@{}}
+    \toprule
+    Acceptance of the edits & runs solved & first accuracy $\ge 0.99$ at update \\
+    \midrule
+    all accepted, step 0.5                   & 0/8 & -- \\
+    all accepted, step 0.1                   & 2/3 & 5,750; 9,000 \\
+    Shapley, $M = 4$                         & 5/8 & 2,250--5,500 \\
+    Shapley, $M = 8$                         & 3/5 & 3,000--3,750 \\
+    Shapley, $M = 16$                        & 2/8 & 2,000; 3,750 \\
+    Shapley, $M = 4$, players = pairs of steps & 3/5 & 3,000--4,250 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Register task ($S_3$ products): runs solved (accuracy $\ge 0.99$ at lengths 16, 32 and 64). Edits carried
+           back with step 0.5 unless stated otherwise.}
+  \label{tab:e-reg}
+\end{table}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.85\textwidth]{ps2/registers_acceptance.png}
+  \caption{Register task: share of runs solved for each way of accepting the carried-back edits.}
+  \label{fig:e-reg}
+\end{figure}
+
+\paragraph{Result (Q4).}
+Accepting every edit with the large step fails in all eight runs (Table~\ref{tab:e-reg}, Figure~\ref{fig:e-reg}).
+Shapley acceptance with $M = 4$ solves five of eight runs (one-sided Fisher exact test against 0/8: $p = 0.013$), and
+when it works it is faster than the variant with a small step (first accuracy $\ge 0.99$ after 2,250--5,500 updates
+against 5,750 and 9,000). In this task more orders were not better: $M = 16$ solved only two of eight runs. A likely
+reason is that the worth is a log-probability: with more orders, the rare large gains of an edit enter the average
+more often, and an edit that hurts in most coalitions is accepted. In the failed runs 50--90\% of the edits were
+accepted at the end of training, in the solved runs 0.5--10\%. The estimated Shapley values were checked to add up
+exactly to the gain of applying all edits together, as efficiency requires.
+
+The result shows the game working as a filter: it turns a variant of the learner that never works into one that mostly
+works. It does not show that this is the best way to train the learner. A simpler variant, in which only the last step
+learns and no edits are carried back, solves this setting as well (three of three runs); here the Shapley acceptance
+rescues a weaker variant rather than beating the best one.
+
+\paragraph{Where the terminal signal carries nothing.}
+When training uses only long sequences (lengths 4--8 or 8--16, no short ones), no method learns the task, gradient
+descent through all steps included, and neither does the Shapley acceptance with any $M$ or segmentation. The final
+answer of a product of four or more random elements carries no partial signal about the earlier steps; manual shaping,
+which gives every prefix of the sequence its own label, solves the same task in about 250 updates. This marks a
+boundary of the method: the Shapley decomposition redistributes the signal contained in the terminal outcome, and it
+cannot create a signal that is not there.
+
+\section{The first pilot: the full pipeline}\label{sec:e-pilot}
+
+Before the controlled experiments above, the method was tried in the full Dreamer form of
+Section~\ref{sec:m-dreamer}, with an earlier version of the pipeline of Section~\ref{sec:m-instances}. An agent built
+around a frozen language model (Qwen, 0.5B parameters) solved multi-step arithmetic problems with parentheses by
+writing intermediate results into memory cells; the actor chose the cells. A Dreamer-style world model (an encoder, a
+recurrent latent state and a reward head) was trained on the observed terminal rewards; the worth of a coalition of
+steps was computed by a latent rollout in which the steps outside the coalition were replaced by a baseline, and the
+actor and the critic learned in imagination from the resulting per-step credits. With the Shapley credits the agent
+solved 0.300 of the problems, against 0.133 with the terminal reward alone and 0.116 for a random policy, but in a
+single seed, with 30 evaluation episodes per point, and both learning curves later collapsed. It is the only
+experiment with the full pipeline, including latent rollouts for the worth; it is reported as the experiment that
+motivated the controlled tasks, not as evidence for the method.
+
+\section{Discussion}\label{sec:e-discussion}
+
+\paragraph{Answers to the questions.}
+\begin{itemize}
+  \item[Q1.] Yes, on the task studied and with the policy-gradient update. With pairs of decisions as players, the
+             Shapley credit computed by the agent's own world model trains a better policy than the terminal reward
+             alone and than manual shaping, in every seed, and it is the only setting that reaches an accuracy of 0.75
+             in every seed. With a different update rule the credit made no difference.
+  \item[Q2.] The segmentation matters more than the number of orders. Single-decision players give nothing over the
+             terminal reward; pairs work in every seed; coarser players are as good on average but less reliable.
+             With pairs every $M$ from 2 to 16 works, and more orders make the result slightly better and steadier.
+  \item[Q3.] Both. The learned critic alone gives part of the gain; the counterfactual decomposition adds to it, most
+             visibly in reliability across seeds.
+  \item[Q4.] Yes. Accepting a learner's own edits by their Shapley value turned a failing variant into a mostly
+             working one (5/8 against 0/8 runs).
+\end{itemize}
+
+\paragraph{Limitations.}
+The tasks are small and synthetic and the models are small; the evidence comes from one reasoning task with a
+terminal reward and one step-by-step computation task. In both tasks the decisions do not change the state of the
+environment before the end, so the world model is used in its one-step form, as a learned verifier, rather than for
+multi-step latent rollouts; the full pipeline with latent rollouts was run only in the first pilot, in one seed. The baseline decision is a flip of a binary decision; tasks with more options per
+decision need a baseline policy. With a different update rule (the credit used as a target), the terminal reward alone
+reached a higher accuracy than any policy-gradient regime, and the credit made no difference
+(Section~\ref{sec:e-update}). Five seeds per main arm suffice to separate the Shapley credit from the terminal
+reward, but not to separate it significantly from the critic control or $M = 16$ from $M = 8$. Finally, at larger
+puzzles all regimes stay low, and the gain of the method is clearest where the answer is short.
+
+\paragraph{Carried-back edits on tasks with gradients.}
+The cell system's carried-back edits were also tried in place of backpropagation on supervised tasks, where exact
+gradients exist (image classification on CIFAR-10, and Knights and Knaves with labels). Carrying wanted changes back
+through the steps is a form of target propagation~\cite{lee2015dtp}: with the exact derivative of each step it equals
+backpropagation, and every learned replacement of that derivative was worse (on CIFAR-10, 0.47--0.65 against 0.83 for
+gradient descent with a network of the same size). These experiments fall outside the topic of the thesis and are
+mentioned only to mark its scope: the place of counterfactual credit is where no gradient reaches the decisions --
+terminal rewards and discrete, non-differentiable choices -- not as a substitute for backpropagation.

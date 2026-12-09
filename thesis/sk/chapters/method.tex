@@ -1,1 +1,375 @@
 \chapter{Navrhovaná metóda}\label{chap:method}
+
+Táto kapitola opisuje navrhované prideľovanie zásluh. Časť~\ref{sec:m-setting} vymedzuje prostredie.
+Časť~\ref{sec:m-game} definuje kooperatívnu hru, ktorej hráčmi sú rozhodnutia epizódy, a časť~\ref{sec:m-wm} model
+sveta, ktorý určuje hodnoty jej koalícií. Časť~\ref{sec:m-dreamer} zasadzuje metódu do algoritmu Dreamer a
+časť~\ref{sec:m-instances} opisuje dve podoby, v ktorých ju práca realizuje. Časti~\ref{sec:m-estimate} a~\ref{sec:m-seg} opisujú, ako sa Shapleyho
+hodnoty odhadujú a čo je hráč. Časť~\ref{sec:m-train} ukazuje, ako sa politika učí z kreditu, a definuje tri
+tréningové režimy a dve kontroly, ktoré experimenty porovnávajú. Časť~\ref{sec:m-accept} používa tú istú hru na druhý
+problém: rozhodnúť, ktoré z vlastných navrhnutých úprav si učiaci sa systém ponechá. Kapitolu uzatvára cena metódy
+(časť~\ref{sec:m-cost}) a jej vzťah k existujúcim metódam (časť~\ref{sec:m-related}).
+
+\section{Prostredie}\label{sec:m-setting}
+
+Epizóda začína kontextom $x$ -- hádankou, promptom, opisom úlohy -- a pozostáva z $N$ diskrétnych rozhodnutí
+$a = (a_1, \dots, a_N)$, ktoré urobí politika $\pi_\theta$. Po poslednom rozhodnutí vráti prostredie jedinú
+terminálnu odmenu $R(x, a)$ a predtým nič; v experimentoch $R \in \{0, 1\}$ hovorí, či je celá odpoveď správna.
+Rozhodnutia sa môžu robiť jedno po druhom, každé podmienené skoršími a meniacim sa stavom, alebo všetky naraz ako
+časti jednej odpovede. V druhom prípade, ktorý skúmajú experimenty, sa politika rozkladá na súčin cez rozhodnutia,
+$\pi_\theta(a \mid x) = \prod_{i=1}^{N} \pi_\theta(a_i \mid x)$.
+
+Cieľom je \emph{kredit} $c_i$ pre každé rozhodnutie: číslo, ktoré hovorí, či rozhodnutie výsledku pomohlo alebo
+uškodilo. Kredit treba získať z toho, čo agent už má -- z odohraných epizód a odmien, ktoré dostal -- bez ďalšej
+interakcie s prostredím a bez ručne navrhnutých odmien. Politika sa potom učí z kreditov namiesto spoločnej
+terminálnej odmeny.
+
+\section{Epizóda ako kooperatívna hra}\label{sec:m-game}
+
+\paragraph{Hráči.}
+Rozhodnutia sa rozdelia medzi $P$ hráčov $G_1, \dots, G_P$, z ktorých každý je skupinou po sebe idúcich rozhodnutí;
+$p(i)$ označuje hráča, ku ktorému patrí rozhodnutie $i$. V najjednoduchšom prípade je každé rozhodnutie samostatným
+hráčom ($P = N$); väčším hráčom sa venuje časť~\ref{sec:m-seg}.
+
+\paragraph{Bazálne rozhodnutia.}
+Hráča z epizódy odstránime tak, že jeho rozhodnutia nahradíme bazálnymi. Pre každé rozhodnutie $a_i$ je bazálnym
+rozhodnutím nejaké $a_i^{\bot} \neq a_i$. Pri binárnych rozhodnutiach je prirodzeným bazálnym rozhodnutím druhá
+odpoveď, $a_i^{\bot} = 1 - a_i$; odstrániť rozhodnutie potom znamená \emph{prevrátiť} ho. Pri rozhodnutiach s viacerými
+možnosťami možno bazálne rozhodnutie vybrať podľa základnej politiky, ako sa uvádza v časti~\ref{sec:m-related}. Pre
+koalíciu $S \subseteq \{1, \dots, P\}$ má upravená epizóda $a^{S}$ rozhodnutia hráčov z $S$ nahradené a všetky ostatné
+ponechané:
+\begin{equation}\label{eq:modified}
+  a^{S}_i =
+  \begin{cases}
+    a_i^{\bot} & \text{ak } p(i) \in S, \\
+    a_i        & \text{inak.}
+  \end{cases}
+\end{equation}
+Špeciálne $a^{\emptyset} = a$ je epizóda tak, ako bola odohraná. Keďže každé rozhodnutie sa nahradí iným platným
+rozhodnutím, a nie vymaže, každá upravená epizóda je úplnou epizódou, ktorú prostredie mohlo vytvoriť, a vyhodnotiť ju
+dokáže ktorýkoľvek model odmeny natrénovaný na úplných epizódach.
+
+\paragraph{Hodnota koalície.}
+Nech $\bar{R}(x, a) = \mathbb{E}[R \mid x, a]$ je očakávaná terminálna odmena odpovede. Hodnotou koalície je zisk z
+nahradenia jej rozhodnutí:
+\begin{equation}\label{eq:worth}
+  v(S) = \bar{R}(x, a^{S}) - \bar{R}(x, a), \qquad v(\emptyset) = 0.
+\end{equation}
+
+\paragraph{Kredit.}
+Shapleyho hodnota $\phi_p(v)$ hráča $p$ (rovnica~\eqref{eq:shapley}) je priemerný zisk z jeho nahradenia cez všetky
+poradia, v ktorých môžu byť hráči nahradení. Kladná hodnota znamená, že nahradenie hráča má tendenciu zvýšiť odmenu:
+jeho rozhodnutia škodili. Záporná hodnota znamená, že boli užitočné. Kreditom rozhodnutia je preto
+\begin{equation}\label{eq:credit}
+  c_i = -\phi_{p(i)}(v).
+\end{equation}
+Z efektívnosti sa kredity hráčov sčítajú na $\sum_{p} c_{G_p} = \bar{R}(x, a) - \bar{R}(x, a^{\bot})$, kde $c_{G_p}$ je
+kredit hráča $p$ a $a^{\bot}$ je odpoveď so všetkými rozhodnutiami nahradenými: kredit presne vysvetľuje, o koľko je
+odohraná odpoveď lepšia ako jej úplný opak.
+
+\paragraph{Príklad.}
+Uvažujme odpoveď z troch binárnych rozhodnutí na úlohu s jedinou správnou odpoveďou, v ktorej sú rozhodnutia 1 a 2
+nesprávne a rozhodnutie 3 správne, takže $R = 0$. Odpoveď je správna iba pri koalícii $\{1, 2\}$, takže
+$v(\{1, 2\}) = 1$ a hodnota každej inej koalície je 0. Rozhodnutie 3 prispeje hodnotou $-1$ v poradiach, v ktorých
+sa pripojí až po rozhodnutiach 1 aj 2 (tretina poradí), a inak nulou; rozhodnutie 1 prispeje hodnotou $+1$ iba v
+poradí $(2, 1, 3)$ (šestina poradí), a rovnako rozhodnutie 2. Preto
+\[
+  c_1 = c_2 = -\tfrac{1}{6}, \qquad c_3 = +\tfrac{1}{3}.
+\]
+Obe nesprávne rozhodnutia sú potláčané a správne je posilnené, hoci epizóda zlyhala. So samotnou terminálnou odmenou
+dostanú všetky tri rozhodnutia rovnaký záporný signál. Nahradenie jedného rozhodnutia naraz dá všetkým trom nulu,
+pretože žiadne jediné prevrátenie výsledok nezmení. Shapleyho hodnota určí správne znamienko pre každé rozhodnutie
+iba z výsledku celej odpovede.
+
+\section{Model sveta ako zdroj hodnoty koalícií}\label{sec:m-wm}
+
+\paragraph{Naučená hodnota.}
+Očakávaná odmena $\bar{R}(x, a^{S})$ odpovede, ktorá nikdy nebola odohraná, nie je známa. SCAR berie takéto hodnoty
+z modelu odmeny natrénovaného na ľudských preferenciách a kontrafaktuálny Shapleyho kredit zo simulátora, ktorý sa dá
+vrátiť do skoršieho stavu (kapitola~\ref{chap:background}). Navrhovaná metóda ich berie z vlastného modelu sveta
+agenta, ako v algoritme Dreamer: zo siete $q_\psi(x, a)$, ktorá predpovedá terminálnu odmenu epizódy a trénuje sa na
+epizódach, ktoré agent skutočne odohral,
+\begin{equation}\label{eq:wm-loss}
+  \mathcal{L}_{\mathrm{wm}}(\psi) = \mathbb{E}_{(x, a, R)}\big[\mathrm{BCE}\big(q_\psi(x, a), R\big)\big],
+\end{equation}
+kde BCE je binárna krížová entropia a stredná hodnota sa berie cez nedávne epizódy agenta. Hodnota koalície sa potom
+odhadne ako
+\begin{equation}\label{eq:worth-wm}
+  \hat{v}(S) = q_\psi(x, a^{S}) - q_\psi(x, a).
+\end{equation}
+Model sveta vidí iba to, čo vidí agent: kontext, vlastné odpovede agenta a terminálne odmeny, ktoré tieto odpovede
+dostali. Nikdy nevidí správnu odpoveď ani správnosť jednotlivého rozhodnutia.
+
+\paragraph{Rollouty.}
+V prostredí, ktorého stav sa mení s rozhodnutiami, je $q_\psi(x, a^{S})$ terminálna odmena predpovedaná na konci
+imaginárneho rolloutu. Začiatok epizódy sa zakóduje do latentného stavu modelu sveta, latentná dynamika sa rozvinie
+dopredu s upravenými akciami a na konci sa prečíta hlava odmeny. Rozhodnutia, ktoré nasledujú po nahradenom
+rozhodnutí, možno ponechať tak, ako boli zaznamenané, alebo ich v predstavách znova vybrať podľa politiky; prvá možnosť
+drží kontrafakt blízko pozorovanej epizódy, druhá zodpovedá chápaniu kontrafaktuálneho Shapleyho
+kreditu~\cite{li2026phi}. Keď rozhodnutia nemenia stav pred koncom epizódy -- čo je prípad všetkých experimentov v
+tejto práci -- nie je čo rozvíjať a rollout upravenej epizódy sa zredukuje na jediné vyhodnotenie prediktora odmeny na
+$(x, a^{S})$. Model sveta algoritmu Dreamer sa potom zredukuje na overovač naučený z vlastnej skúsenosti agenta;
+zvyšok metódy sa nemení.
+
+\paragraph{Online trénovanie.}
+Model sveta sa trénuje spolu s politikou. V každej aktualizácii politika odpovie na dávku kontextov, prostredie vráti
+odmeny, model sveta urobí na tejto dávke jeden gradientový krok podľa rovnice~\eqref{eq:wm-loss} a kredity dávky sa
+potom vypočítajú aktualizovaným modelom sveta. Model sveta sa teda vždy trénuje na odpovediach aktuálnej politiky,
+teda práve na odpovediach, v ktorých okolí sa kredit pýta.
+
+\section{Metóda vo vnútri algoritmu Dreamer}\label{sec:m-dreamer}
+
+Hra, hodnota koalície a odhad nezávisia od toho, ako sa agent učí. Táto časť ich zasadzuje do algoritmu Dreamer, čo
+je úplná podoba metódy; časť~\ref{sec:m-instances} uvádza, ktoré jej časti experimenty overujú.
+
+\paragraph{Komponenty.}
+Ako v algoritme Dreamer má agent tri naučené časti: model sveta s latentným stavom -- prechod, ktorý z aktuálneho
+latentného stavu a akcie predpovedá nasledujúci, hlavu odmeny, hlavu pokračovania a dekodér pozorovania --; aktéra,
+ktorý volí akcie z latentného stavu; a kritika, ktorý z neho predpovedá výnos. Model sveta sa učí zo skutočných
+epizód, aktér a kritik v predstavách.
+
+\paragraph{Jedno kolo tréningu.}
+\begin{enumerate}
+  \item Aktér odohrá skutočné epizódy; každá končí terminálnou odmenou $R$ a predtým nemá žiadnu odmenu.
+  \item Kroky každej epizódy dostanú Shapleyho kredity. Odhad z časti~\ref{sec:m-estimate} vytvorí koalície; hodnota
+        každej upravenej epizódy sa vyhodnotí buď latentným imaginárnym rolloutom modelu sveta od začiatku epizódy s
+        upravenými akciami, alebo, ak sa prostredie dá skopírovať, opätovným vykonaním upravenej epizódy; Shapleyho
+        hodnoty dajú každému kroku kredit $c_t$ a kredity sa sčítajú na rozdiel medzi výsledkami odohranej a úplne
+        upravenej epizódy.
+  \item Model sveta sa trénuje na skutočných epizódach s kreditmi ako cieľmi hlavy odmeny: krok $t$ má cieľ $c_t$
+        namiesto nuly v každom kroku okrem posledného a $R$ v poslednom. Bez rozkladu (režim iba s terminálnou
+        odmenou) sú cieľmi iba terminálne odmeny; pri ručnom tvarovaní sú to odmeny navrhnuté návrhárom.
+  \item Aktér a kritik sa trénujú v predstavách: z latentných stavov skutočných epizód sa model sveta rozvinie
+        dopredu na $H$ krokov s akciami aktéra; hlava odmeny teraz dáva hustú odmenu v každom predstavenom kroku;
+        kritik sa učí diskontovaný výnos týchto odmien a aktér sa trénuje gradientom politiky s kritikom ako
+        základnou hodnotou.
+\end{enumerate}
+Kredity tak trénujú model sveta, ktorého hlava odmeny sa ich učí predpovedať, aj politiku, ktorá sa učí z odmien,
+ktoré hlava odmeny dáva v predstavách.
+
+\paragraph{Ponechané a nahradené kroky.}
+V sekvenčnej epizóde je prirodzené, aby koalíciu tvorili \emph{ponechané} kroky a ostatné sa nahradili bazálnou
+akciou, najjednoduchšie prázdnou akciou (krok sa preskočí). Kreditom kroku je potom jeho Shapleyho hodnota v tejto
+hre. Časť~\ref{sec:m-game} necháva koalíciu tvoriť \emph{nahradené} rozhodnutia a berie mínus ich Shapleyho hodnotu.
+Obe dávajú rovnaký kredit: ak $w$ je hra ponechaných krokov a $v$ hra nahradených krokov, potom $-w$ je duálna hra
+$v^{*}(S) = v(N) - v(N \setminus S)$ k hre $v$ a hra a jej duálna hra majú rovnaké Shapleyho hodnoty.
+
+\section{Dve realizácie}\label{sec:m-instances}
+
+Práca realizuje metódu v dvoch podobách.
+
+\paragraph{Systém s jazykovým modelom.}
+Prvou je úplný systém z časti~\ref{sec:m-dreamer} pre agenta postaveného okolo zmrazeného jazykového modelu
+(kapitola~\ref{chap:implementation}). Epizóda je postupnosťou krokov procesu uvažovania: v každom kroku aktér zvolí
+jednu z niekoľkých pamäťových buniek a jazykový model, chápaný ako súčasť prostredia, do nej zapíše medzivýsledok;
+konečná odpoveď sa ohodnotí na konci. Kredity krokov trénujú hlavu odmeny modelu sveta a aktér a kritik sa učia v
+latentných predstavách. V implementovanej verzii sa hodnota koalície vyhodnocuje vykonaním upravenej epizódy na kópii
+prostredia s opätovným volaním jazykového modelu; latentné imaginárne rollouty slúžia na trénovanie aktéra a kritika.
+
+\paragraph{Kontrolovaná realizácia.}
+Druhou je realizácia použitá v hlavných experimentoch (kapitola~\ref{chap:experiments}), v ktorej sú všetky
+rozhodnutia časťami jednej odpovede a pred koncom nemenia stav. Imaginárny rollout upravenej odpovede je tu jediným
+vyhodnotením modelu sveta, takže hodnota pochádza iba z modelu sveta, bez prostredia (časť~\ref{sec:m-wm}). Aj
+predstavy majú jediný krok: predstavený výnos rozhodnutia je predpoveďou jeho kreditu hlavou odmeny. Experimenty preto
+používajú kredity priamo v gradiente politiky (časť~\ref{sec:m-train}); tým sa vynechá učenie hlavy odmeny, ktorá by
+ich predpovedala, odstráni sa jedna aproximácia a porovnanie kreditov je čistejšie, za cenu toho, že sa tento krok
+netestuje.
+
+\paragraph{Čo ukazuje každá realizácia.}
+Spolu pokrývajú obe realizácie každú časť metódy. Systém s jazykovým modelom realizuje trénovanie modelu sveta a
+politiky z kreditov v predstavách; kontrolovaná realizácia testuje kontrafaktuálnu hodnotu vypočítanú modelom sveta a
+samotný kredit, s tréningovými režimami a abláciami z kapitoly~\ref{chap:experiments}. Ani jedna realizácia
+systematicky nevyhodnocuje ich spojenie: hodnotu vypočítanú viackrokovými latentnými rolloutmi v prostredí, ktorého
+stav sa mení s akciami. Takto hodnotu počítal iba prvý pilotný experiment (časť~\ref{sec:e-pilot}), v jedinom seede.
+Toto je hlavný otvorený krok (kapitola~\ref{chap:conclusion}).
+
+\section{Odhad Shapleyho hodnôt}\label{sec:m-estimate}
+
+Presné Shapleyho hodnoty potrebujú hodnoty všetkých $2^P$ koalícií. Metóda používa permutačný odhad z
+rovnice~\eqref{eq:shapley-mc}. Pre každú epizódu:
+\begin{enumerate}
+  \item navzorkuj rovnomerne náhodne $M$ poradí $\sigma^{(1)}, \dots, \sigma^{(M)}$ z $P$ hráčov;
+  \item pre každé poradie $m$ a každé $k = 0, \dots, P$ vytvor upravenú odpoveď $a^{S_{m,k}}$, kde $S_{m,k}$ obsahuje
+        prvých $k$ hráčov poradia $\sigma^{(m)}$;
+  \item vyhodnoť model sveta na všetkých $M(P + 1)$ upravených odpovediach v jednej dávke;
+  \item daj $k$-temu hráčovi poradia $m$ hraničný zisk $q_\psi(x, a^{S_{m,k}}) - q_\psi(x, a^{S_{m,k-1}})$ a zisky
+        každého hráča spriemeruj cez $M$ poradí;
+  \item kredit každého rozhodnutia nastav na mínus odhadnutú hodnotu jeho hráča, rovnica~\eqref{eq:credit}.
+\end{enumerate}
+Cena je $M(P + 1)$ vyhodnotení modelu sveta na epizódu, všetky v jednej dávke; napríklad odpoveď o piatich ľuďoch s
+dvojicami rozhodnutí ako hráčmi ($P = 3$) a $M = 8$ poradiami potrebuje 32 vyhodnotení. Pozdĺž každého poradia sa
+hraničné zisky teleskopicky sčítajú na $q_\psi(x, a^{\bot}) - q_\psi(x, a)$, takže efektívnosť platí presne pre každé
+navzorkované poradie, nielen v strednej hodnote. Počet poradí $M$ vyvažuje varianciu odhadu a cenu a je jednou z dvoch
+ablácií tejto práce.
+
+\section{Segmentácia: čo je hráč}\label{sec:m-seg}
+
+Hráčom je segment $s$ po sebe idúcich rozhodnutí, takže $P = \lceil N / s \rceil$; všetky rozhodnutia segmentu majú
+spoločný kredit segmentu. Veľkosť segmentov, \emph{segmentácia}, je druhou abláciou práce. Ovplyvňuje kredit troma
+spôsobmi.
+\begin{itemize}
+  \item \emph{Cena a variancia.} Menej hráčov znamená menej vyhodnotení na poradie a menej poradí, cez ktoré treba
+        priemerovať.
+  \item \emph{Veľkosť účinku.} Nahradenie väčšieho hráča zmení odpoveď viac. Pri naučenom modeli sveta, ktorého
+        predpovede pre trochu odlišné odpovede sa môžu líšiť menej, než je jeho chyba, dáva väčšia zmena
+        spoľahlivejší rozdiel.
+  \item \emph{Rozlíšenie.} Všetky rozhodnutia hráča majú jeden kredit, takže správne aj nesprávne rozhodnutie v tom
+        istom hráčovi dostanú rovnaké znamienko.
+\end{itemize}
+Kompromis je dobre vidieť na dvoch krajných prípadoch. Pri $s = 1$ má každé rozhodnutie vlastný kredit. Pri $s = N$
+je jediný hráč a každé rozhodnutie dostane rovnaký kredit $q_\psi(x, a) - q_\psi(x, a^{\bot})$: model sveta pôsobí
+ako kritik, ktorého základnou hodnotou je opačná odpoveď, a kredit nehovorí nič o tom, ktoré rozhodnutie bolo
+nesprávne. Ktorý účinok prevládne, je empirická otázka; kapitola~\ref{chap:experiments} na ňu odpovedá pre skúmanú
+úlohu.
+
+\section{Učenie z kreditu}\label{sec:m-train}
+
+\paragraph{Aktualizácia.}
+Politika sa učí z kreditov gradientom politiky, v ktorom kredit každého rozhodnutia nahrádza spoločnú výhodu v
+rovnici~\eqref{eq:reinforce}:
+\begin{equation}\label{eq:pg-credit}
+  \mathcal{L}_\pi(\theta) = -\frac{1}{B} \sum_{b=1}^{B} \Big( \sum_{i=1}^{N} c_i^{(b)}
+  \log \pi_\theta\big(a_i^{(b)} \mid x^{(b)}\big) + \beta_H\, \mathcal{H}\big(\pi_\theta(\cdot \mid x^{(b)})\big) \Big),
+\end{equation}
+kde $b$ prebieha cez $B$ epizód dávky, $\mathcal{H}$ je entropia rozhodnutí politiky a $\beta_H$ malý entropický
+bonus. Kredity sa považujú za konštanty: zo straty politiky netečie do modelu sveta žiadny gradient.
+
+\paragraph{Tri režimy a dve kontroly.}
+Režimy porovnávané v experimentoch sa líšia iba kreditom $c_i$; všetko ostatné -- politika, prieskum, entropický
+bonus, počet $G$ odpovedí navzorkovaných pre každý kontext a aktualizácia podľa rovnice~\eqref{eq:pg-credit} -- je
+spoločné. Tabuľka~\ref{tab:regimes} ich uvádza. $\langle \cdot \rangle_G$ označuje priemer cez $G$ odpovedí
+navzorkovaných pre ten istý kontext.
+
+\begin{table}[ht]
+  \centering
+  \small
+  \begin{tabularx}{\textwidth}{@{}l X l@{}}
+    \toprule
+    Režim & Kredit $c_i$ rozhodnutia $i$ & Použitá informácia \\
+    \midrule
+    iba terminálna odmena
+      & $R(x, a) - \langle R \rangle_G$, rovnaký pre každé rozhodnutie (skupinová základná hodnota ako v GRPO)
+      & odmena \\
+    ručné tvarovanie
+      & $\mathbb{1}[a_i \text{ je správne}] - \langle \mathbb{1}[a_i \text{ je správne}] \rangle_G$
+      & správnosť rozhodnutí \\
+    Shapley (navrhovaný)
+      & $-\hat\phi_{p(i)}$, rovnice~\eqref{eq:worth-wm} a~\eqref{eq:credit}, $M$ poradí, segmenty veľkosti $s$
+      & vlastný model sveta \\
+    \midrule
+    kontrola: kritik
+      & $q_\psi(x, a) - \langle q_\psi \rangle_G$, rovnaký pre každé rozhodnutie
+      & vlastný model sveta \\
+    kontrola: jedna zmena naraz
+      & $q_\psi(x, a) - q_\psi(x, a \text{ s } a_i \text{ nahradeným } a_i^{\bot})$
+      & vlastný model sveta \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Kredity troch tréningových režimov a dvoch kontrol.}
+  \label{tab:regimes}
+\end{table}
+
+Režim \emph{iba terminálna odmena} je gradient politiky so skupinovou základnou hodnotou z GRPO. Režim \emph{ručné
+tvarovanie} je silnou formou tvarovania odmeny: odmeňuje každé rozhodnutie za to, že je samo osebe správne, čo je
+informácia, ktorú terminálna odmena neobsahuje a ktorú navrhovaná metóda nedostáva. Dve kontroly oddeľujú zdroje
+možného zisku. Kontrola \emph{kritik} používa ten istý model sveta bez akéhokoľvek kontrafaktu: ak Shapleyho kredit
+pomáha iba preto, že predpoveď modelu sveta je hladší signál ako odmena 0 alebo 1, kritik by mal pomôcť rovnako.
+Kontrola \emph{jedna zmena naraz} používa kontrafakty, ale nie rozklad: jej kredit je hraničný zisk rozhodnutia
+pridaného k prázdnej koalícii, teda jediný člen Shapleyho priemeru, a zlyháva práve na interakciách z príkladu v
+časti~\ref{sec:m-game}.
+
+\paragraph{Prieskum.}
+V každom režime sa každé rozhodnutie s malou pravdepodobnosťou $\varepsilon$ nahradí rovnomerne náhodným. Bez
+prieskumu sa $G$ odpovedí na kontext často zhoduje; skupinová základná hodnota im potom dá nulovú výhodu a model sveta
+vidí iba jeden druh odpovede a nevie rozlíšiť dobré odpovede od zlých. V predbežných behoch bez prieskumu sa učenie
+zrútilo na konštantnú odpoveď.
+
+\paragraph{Alternatívna aktualizácia.}
+Kredit možno použiť aj ako cieľ, nie ako váhu: rozhodnutie so záporným kreditom sa trénuje smerom k svojmu bazálnemu
+rozhodnutiu, rozhodnutie s kladným kreditom smerom k sebe samému, každé cez svoju log-vierohodnosť váženú veľkosťou
+kreditu. Tým sa vyhne miznúcemu gradientu sebaisto nesprávneho rozhodnutia. Táto aktualizácia bola v experimentoch
+vyskúšaná a jej výsledky sú tam uvedené, no porovnania režimov používajú gradient politiky.
+
+\section{Shapleyho prijímanie vlastných úprav učiaceho sa systému}\label{sec:m-accept}
+
+Tá istá hra sa dá použiť na druhý problém prideľovania zásluh: učiaci sa systém navrhuje zmeny vlastného vnútorného
+výpočtu a musí rozhodnúť, ktoré z nich si ponechá.
+
+\paragraph{Učiaci sa systém.}
+Systém skúmaný v experimentoch udržiava malú množinu pamäťových buniek a prepisuje ich raz za každý vstupný token
+jednou krokovou funkciou $f_\theta$, $h_t = f_\theta(h_{t-1}, x_t)$; čítacia hlava dá odpoveď z posledných buniek
+$h_L$. Jediným učiacim signálom je strata konečnej odpovede. Z nej systém navrhne úpravu pre každý krok. Želaná zmena
+posledných buniek je krok pozdĺž gradientu vlastnej straty čítacej hlavy. Naučená približná inverzia $I$ krokovej
+funkcie, natrénovaná iba z dopredných behov $f_\theta$, prenáša želané bunky späť po jednom kroku: želaný vstup kroku
+$t$ je jeho skutočný vstup plus $I(\text{želaný výstup}) - I(\text{skutočný výstup})$. Každý krok $t$ tak dostane
+navrhnutú úpravu $e_t$, rozdiel medzi jeho želaným a skutočným výstupom, a môže sa ju naučiť tak, že sa $f_\theta$
+trénuje vytvoriť zo skutočného vstupu svoj výstup plus $e_t$. Medzi krokmi netečie žiadny gradient; krokovou funkciou
+môže byť ľubovoľný trénovateľný modul.
+
+\paragraph{Problém.}
+Úprava prenesená späť cez mnoho krokov hromadí chyby inverzie. Prijatie všetkých úprav preto môže systém zhoršiť a v
+experimentoch ho aj zhoršuje: pri veľkom kroku zlyhá prijímanie všetkých úprav v každom behu.
+
+\paragraph{Hra.}
+Hráčmi sú kroky alebo segmenty po sebe idúcich krokov. Hodnota koalície $S$ sa počíta skutočným prepočtom: systém sa
+spustí znova od začiatku, úprava $e_t$ sa pripočíta k výstupu každého kroku $t$ zo $S$ a hodnotou je log-pravdepodobnosť
+správnej odpovede na konci mínus log-pravdepodobnosť bez úprav. Shapleyho hodnoty sa odhadnú z $M$ náhodných poradí
+ako v časti~\ref{sec:m-estimate} a krok sa naučí svoju úpravu, iba ak je Shapleyho hodnota jeho hráča kladná. Úprava,
+ktorá pomáha iba spolu s inými, sa prijme spolu s nimi; úprava, ktorá škodí vo väčšine koalícií, sa zamietne.
+
+Toto použitie sa od hlavného líši v dvoch ohľadoch: hráčmi sú vnútorné kroky učiaceho sa systému, nie akcie v
+prostredí, a hodnota sa počíta prepočtom samotného systému, nie modelom sveta. Ukazuje Shapleyho hru ako všeobecný
+filter navrhnutých zmien v situácii, keď ich vie posúdiť iba konečný výsledok.
+
+\section{Cena}\label{sec:m-cost}
+
+Na epizódu potrebuje metóda $M(P + 1)$ vyhodnotení modelu sveta v jednej dávke a model sveta potrebuje jeden
+trénovací krok na aktualizáciu. Hlavnou pákou je počet hráčov $P$: dvojice rozhodnutí ho oproti jednotlivým
+rozhodnutiam znížia na polovicu. V experimentoch je model sveta (tri vrstvy transformera so šírkou 64) menší ako
+politika a beh s 30\,000 aktualizáciami trval približne 550--830\,s so samotnou terminálnou odmenou, 970--1\,590\,s
+so Shapleyho kreditom pri $M = 2$ a 1\,840--3\,000\,s pri $M = 8$ (na zdieľanom GPU, takže časy sú iba orientačné).
+Vyhodnotenia modelu sveta nevyžadujú generovanie nových odpovedí; s jazykovým modelom ako politikou je práve
+generovanie odpovedí drahou časťou tréningu.
+
+\section{Vzťah k existujúcim metódam}\label{sec:m-related}
+
+\paragraph{SCAR.}
+Hra je rovnaká ako v SCAR~\cite{scar2025}, s rozhodnutiami namiesto tokenov. Hodnota koalície sa líši v dvoch
+ohľadoch. Pochádza z vlastného modelu sveta agenta, nie z preferenčného modelu odmeny, a chýbajúce rozhodnutie sa
+nahrádza bazálnym rozhodnutím, nie vymazaním. Upravená odpoveď je preto vždy úplnou odpoveďou, ktorú dokáže posúdiť
+model natrénovaný iba na úplných odpovediach -- alebo kontrolór.
+
+\paragraph{Kontrafaktuálny Shapleyho kredit.}
+Hodnota má rovnaký kontrafaktuálny význam ako pri kontrafaktuálnom Shapleyho kredite~\cite{li2026phi}: odmena, ktorú
+by epizóda mala, keby boli niektoré rozhodnutia iné. Navrhovaná metóda nahrádza simulátor, ktorý sa dá vrátiť do
+skoršieho stavu, naučeným modelom sveta, čo je otvorený smer, ktorý pomenovali autori uvedenej práce. Zostávajú dva rozdiely. Po
+prvé, bazálnym rozhodnutím je tu prevrátenie binárneho rozhodnutia, nie nový výber podľa vlastnej politiky agenta.
+Prevrátenie rozhodnutie vždy zmení, kým nový výber podľa sebaistej politiky ho väčšinou zopakuje; na druhej strane
+iba nový výber podľa politiky nesie záruku, že očakávaný gradient politiky sa nezmení. Po druhé, úlohy skúmané tu sú
+deterministické, takže nie je čo prehrávať z exogénneho šumu.
+
+\paragraph{RUDDER.}
+RUDDER~\cite{rudder2019} tiež odvodzuje kredit krokov z naučeného prediktora výsledku, ale pozdĺž jediného poradia,
+poradia v čase, pričom chýbajúce kroky sú kroky, ktoré sa ešte nestali. Navrhovaná metóda priemeruje cez náhodné
+poradia a chýbajúce rozhodnutia nahrádza bazálnymi. Pri rozhodnutiach, ktoré sú časťami jednej odpovede, je poradie v
+čase ľubovoľné a kredit pozdĺž jedného poradia by od neho závisel.
+
+\paragraph{Skupinové základné hodnoty a tvarovanie.}
+\begin{sloppypar}
+Režim iba s terminálnou odmenou je výhoda z GRPO~\cite{grpo2024}; Shapleyho kredit ju môže nahradiť v ktorejkoľvek
+metóde tohto druhu bez zmeny zvyšku tréningu. Režim ručného tvarovania používa informáciu, ktorú navrhovaná metóda
+nedostáva, a je zaradený preto, aby ukázal, čo na tej istej úlohe dosiahne odmena navrhnutá pre jednotlivé
+rozhodnutia.
+\end{sloppypar}
+
+\section{Zhrnutie}\label{sec:m-summary}
+
+Navrhovaná metóda chápe rozhodnutia epizódy, alebo ich segmenty, ako hráčov kooperatívnej hry. Hodnotou koalície je
+zmena terminálnej odmeny, ktorú predpovie vlastný model sveta agenta, keď sa rozhodnutia koalície nahradia bazálnymi.
+Shapleyho hodnoty hráčov, odhadnuté z $M$ náhodných poradí za cenu $M(P + 1)$ dávkových vyhodnotení, dajú každému
+rozhodnutiu kredit a politika sa učí z týchto kreditov namiesto spoločnej terminálnej odmeny. V úplnej podobe
+metódy, vo vnútri algoritmu Dreamer, sú kredity cieľmi hlavy odmeny modelu sveta a aktér sa z nich učí v predstavách;
+kontrolované experimenty používajú jednokrokový prípad, v ktorom kredity vstupujú priamo do gradientu politiky. Tá
+istá hra, s hodnotou
+počítanou prepočtom, rozhoduje, ktoré z vlastných navrhnutých úprav si učiaci sa systém ponechá. Nasledujúce kapitoly
+opisujú implementáciu a experimenty, ktoré porovnávajú metódu so samotnou terminálnou odmenou a s ručným tvarovaním
+odmeny a menia $M$ a segmentáciu.

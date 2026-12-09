@@ -10,8 +10,12 @@
     \item $\tau = (s_0, a_0, s_1, a_1, \dots, s_T)$ -- trajectory.
     \item $\phi_i(v)$ -- Shapley value of player $i$ in cooperative game with value function $v$.
     \item $z_t$ -- latent state of a world model at time $t$.
-    \item $a^{\bot}$ -- baseline (no-op) action used to construct counterfactual coalitions.
-    \item $M$ -- number of Monte Carlo Shapley samples per trajectory.
+    \item $a^{\bot}$ -- baseline decision that replaces a decision of a removed player (for binary decisions: the other answer).
+    \item $a^{S}$ -- the answer with the decisions of the players in coalition $S$ replaced by their baselines.
+    \item $q_\psi(x, a)$ -- the world model's prediction of the terminal reward of answer $a$ to context $x$.
+    \item $c_i$ -- credit of decision $i$.
+    \item $M$ -- number of Monte Carlo Shapley samples (random orders of the players) per episode.
+    \item $P$ -- number of players; $s$ -- number of consecutive decisions per player (segmentation).
 \end{itemize}
 
 \section*{Abbreviations}
@@ -23,6 +27,7 @@
     \item \textbf{POMDP} -- Partially Observable Markov Decision Process.
     \item \textbf{TD} -- Temporal Difference.
     \item \textbf{PPO} -- Proximal Policy Optimization.
+    \item \textbf{GRPO} -- Group Relative Policy Optimization.
     \item \textbf{RLHF} -- Reinforcement Learning from Human Feedback.
     \item \textbf{LLM} -- Large Language Model.
     \item \textbf{SCAR} -- Shapley Credit Assignment for More Efficient RLHF.

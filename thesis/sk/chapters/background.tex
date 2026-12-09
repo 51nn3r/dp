@@ -1,1 +1,262 @@
 \chapter{Teoretické základy}\label{chap:background}
+
+Táto kapitola predstavuje pojmy, na ktorých práca stavia. Časť~\ref{sec:bg-terminal} formuluje problém: posilňované
+učenie, keď jedinou spätnou väzbou je jedna odmena na konci epizódy. Časť~\ref{sec:bg-classic} prehľadne opisuje
+klasické odpovede na problém prideľovania zásluh, ktorý z toho vyplýva. Časť~\ref{sec:bg-shapley} zavádza Shapleyho
+hodnoty a odhady vzorkovaním, vďaka ktorým sú použiteľné. Časti~\ref{sec:bg-scar} a~\ref{sec:bg-cscredit} opisujú dve
+najbližšie práce: Shapleyho kredit pri doúčaní jazykových modelov a kontrafaktuálny Shapleyho kredit pre všeobecné
+posilňované učenie. Časť~\ref{sec:bg-dreamer} opisuje modely sveta a rodinu algoritmov Dreamer, ktorých naučený model
+v tejto práci poskytuje kontrafaktuálne vyhodnotenia. Časť~\ref{sec:bg-gap} pomenúva medzeru, ktorú práca rieši.
+
+\section{Posilňované učenie s terminálnou odmenou}\label{sec:bg-terminal}
+
+\paragraph{Markovove rozhodovacie procesy.}
+Agent interaguje s prostredím modelovaným ako Markovov rozhodovací proces (MDP)
+$(\mathcal{S}, \mathcal{A}, P, r, \gamma)$~\cite{sutton2018}. V stave $s_t \in \mathcal{S}$ zvolí akciu
+$a_t \in \mathcal{A}$ podľa svojej politiky $\pi_\theta(a_t \mid s_t)$; prostredie prejde do stavu
+$s_{t+1} \sim P(\cdot \mid s_t, a_t)$ a vráti odmenu $r_t = r(s_t, a_t)$. V epizodickej úlohe interakcia skončí po $T$
+krokoch a vznikne trajektória $\tau = (s_0, a_0, s_1, a_1, \dots, s_T)$ s výnosom
+$R(\tau) = \sum_{t=0}^{T-1} \gamma^t r_t$. Cieľom je politika, ktorá maximalizuje očakávaný výnos
+$J(\theta) = \mathbb{E}_{\tau \sim \pi_\theta}[R(\tau)]$. Keď agent pozoruje iba časť stavu, proces je čiastočne
+pozorovateľný (POMDP) a politika je podmienená históriou pozorovaní; nič v tejto kapitole od tohto rozlíšenia
+nezávisí.
+
+\paragraph{Terminálne odmeny.}
+Táto práca skúma úlohy, v ktorých $r_t = 0$ v každom kroku okrem posledného a posledná odmena je jediné číslo, ktoré
+hodnotí celú epizódu: či bola hádanka vyriešená, či program vrátil správnu hodnotu, či bol vygenerovaný text
+preferovaný. Takéto odmeny sú bežné práve tam, kde by navrhnúť priebežnú spätnú väzbu bolo najdrahšie: pri úlohách na
+uvažovanie overovaných kontrolórom, pri používaní nástrojov a pri doúčaní jazykových modelov z ľudských
+preferencií~\cite{christiano2017,ouyang2022}. Sú to zároveň najťažšie prípady pre učenie. Odmena hovorí, \emph{či}
+epizóda uspela, ale nie, \emph{ktoré} z jej rozhodnutí za to môžu. Zistiť, ktoré rozhodnutia za výsledok môžu, je
+problém prideľovania zásluh (credit assignment).
+
+\paragraph{Gradient politiky.}
+Veta o gradiente politiky vo forme REINFORCE~\cite{williams1992} dáva nevychýlený odhad $\nabla_\theta J$ z
+navzorkovaných epizód:
+\begin{equation}\label{eq:reinforce}
+  \nabla_\theta J(\theta)
+  = \mathbb{E}_{\tau \sim \pi_\theta}\Big[\sum_{t=0}^{T-1} \nabla_\theta \log \pi_\theta(a_t \mid s_t)\,
+    \big(R(\tau) - b(s_t)\big)\Big],
+\end{equation}
+kde $b(s_t)$ je základná hodnota nezávislá od zvolenej akcie $a_t$. Odčítava sa od výnosu, aby sa znížil rozptyl odhadu gradientu bez zmeny jeho strednej hodnoty. Pri vysvetľovaní metód sa ďalej používa prípad $\gamma=1$: v úlohe s terminálnou odmenou sa výnos $R(\tau)$ rovná poslednej odmene. Ak sa základná hodnota medzi krokmi nemení, rovnaká hodnota $R(\tau)-b$ sa použije na učenie na všetkých akciách epizódy. Aj akcia, ktorá výsledok neovplyvňuje, môže dostať nenulový učiaci signál. V priemere je jej príspevok ku gradientu nulový, môže však zvyšovať rozptyl odhadu.
+
+\paragraph{Základné hodnoty.}
+V metóde aktér--kritik aktér volí akcie podľa politiky a kritik sa učí predpovedať očakávaný výnos $V(s_t)$~\cite{sutton2018}. Pri $\gamma=1$ a terminálnej odmene slúži rozdiel $R(\tau)-V(s_t)$ ako odhad výhody zvolenej akcie: kladná hodnota pri učení politiky zvyšuje pravdepodobnosť tejto akcie, záporná ju znižuje. Na rozdiel od konštantnej základnej hodnoty sa $V(s_t)$ môže medzi krokmi jednej trajektórie líšiť.
+Proximal policy optimisation (PPO)~\cite{ppo2017}
+spája takého kritika so zovšeobecneným odhadom výhody (GAE) a orezanou aktualizáciou a je štandardným optimalizátorom
+RLHF~\cite{ouyang2022}. Pri jazykových modeloch sa rozšírila jednoduchšia voľba: navzorkovať skupinu $G$ odpovedí na
+ten istý prompt a priemernú odmenu skupiny použiť ako základnú hodnotu pre každú z nich. Group relative policy
+optimisation (GRPO)~\cite{grpo2024} používa túto skupinovú základnú hodnotu, normalizovanú smerodajnou odchýlkou
+skupiny, a nepotrebuje naučeného kritika. Pri odčítaní priemernej odmeny skupiny dostanú všetky rozhodnutia jednej odpovede rovnaký učiaci signál. Tento spôsob sa používa v prvých experimentoch s logickými úlohami. V prototypoch Dreamer základnú hodnotu predpovedá kritik.
+
+\section{Klasické prístupy k prideľovaniu zásluh}\label{sec:bg-classic}
+
+\paragraph{Učenie časových diferencií.}
+Metódy časových diferencií sa učia hodnotovú funkciu tak, že každý odhad opierajú o nasledujúci, a stopy oprávnenosti
+(eligibility traces) šíria odmenu späť na kroky, ktoré jej predchádzali~\cite{sutton2018}. Riešia prideľovanie zásluh
+v čase, keď sú odmeny časté. Pri jedinej odmene na konci musí signál prejsť späť cez každý krok naučenej hodnoty;
+šíri sa pomaly a cestou zbiera chyby hodnotovej funkcie.
+
+\paragraph{Tvarovanie odmeny.}
+Návrhár môže pridať priebežné odmeny, ktoré agentovi hovoria, ako sa mu darí. Ng a kol.~\cite{ng1999} ukázali, že
+tvarovacie odmeny tvaru $F(s, s') = \gamma \Phi(s') - \Phi(s)$, pre ľubovoľnú potenciálovú funkciu $\Phi$ nad
+stavmi, nemenia optimálnu politiku, a že iné tvary tvarovania ju vo všeobecnosti meniť môžu: agent sa môže naučiť
+zbierať tvarovaciu odmenu namiesto riešenia úlohy. V epizodickej úlohe, kde sa sčítanie odmien končí v terminálnom stave, stačí položiť potenciál všetkých terminálnych stavov rovný nule: súčet pridaných diskontovaných odmien potom závisí iba od počiatočného stavu, a nie od akcií agenta. Tvarovanie navyše vyžaduje znalosť úlohy, ktorú návrhár nemusí mať;
+pri logickej hádanke je dobrý potenciál približne taký ťažký ako samotné riešenie. Režim \emph{ručné tvarovanie
+odmeny} v tejto práci odmeňuje každé rozhodnutie za to, že je samo osebe správne. Tento variant využíva informáciu o správnosti jednotlivých rozhodnutí, ktorú skúmané Shapleyho metódy nedostávajú. Nie je založený na rozdiele potenciálov.
+
+\paragraph{Rozklad výnosu.}
+RUDDER~\cite{rudder2019} sa učí model $g$, ktorý predpovedá výnos epizódy z jej postupnosti stavov a akcií, a výnos
+prerozdelí medzi kroky: krok $t$ dostane rozdiel $g(s_{0:t}, a_{0:t}) - g(s_{0:t-1}, a_{0:t-1})$ dvoch po sebe
+idúcich predpovedí (alebo výsledok analýzy príspevkov toho istého modelu). Pri $\gamma=1$ sa súčet rozdielov susedných predpovedí rovná rozdielu poslednej a počiatočnej predpovede. Aby sa súčet prerozdelených odmien zhodoval so skutočným výnosom epizódy, treba zohľadniť aj počiatočnú predpoveď a chybu poslednej predpovede. Odmenu tak možno presunúť na kroky, v ktorých sa výsledok epizódy stáva predvídateľným. RUDDER je najbližším klasickým príbuzným tejto práce: aj on mení naučený prediktor konečného
+výsledku na kredit jednotlivých krokov. Líšia sa v tom, ako sa výsledok rozkladá. RUDDER používa jedno poradie --
+poradie v čase -- a pýta sa, čo každý krok pridá ku všetkému pred ním. Shapleyho hodnota, zavedená v
+časti~\ref{sec:bg-shapley}, priemeruje cez všetky poradia, takže dve rozhodnutia, na ktorých záleží iba spolu, sa o
+kredit delia symetricky.
+
+\paragraph{Hindsight credit assignment.}
+Hindsight credit assignment (HCA)~\cite{hca2019} sa pýta, o koľko pravdepodobnejšia sa akcia stane, keď poznáme
+výsledok. Učí sa spätné rozdelenie $h(a \mid s, \text{výsledok})$ a každú akciu váži pomerom
+\[
+  \frac{h(a_t \mid s_t, \text{výsledok})}{\pi(a_t \mid s_t)};
+\]
+Ak znalosť výsledku nemení pravdepodobnosť akcie, pomer sa rovná jednej. Informácia o výsledku potom túto akciu medzi ostatnými nevyčlení. Učenie podmieneného rozdelenia akcií sa sťažuje, keď sú úspešné epizódy zriedkavé.
+
+\paragraph{Husté odmeny pre jazykové modely.}
+Pri posilňovanom učení jazykových modelov je epizódou vygenerovaný text a odmena hodnotí celý text. Modely odmeny
+procesu (process reward models) hodnotia každý krok reťazca uvažovania. Učia sa z označení krokov, ktoré dali
+ľudia~\cite{lightman2023}, alebo ktoré boli odhadnuté Monte Carlo rolloutmi z každého kroku. Poskytujú husté odmeny,
+ale potrebujú označenia krokov alebo mnoho ďalších rolloutov a každý je viazaný na druh úloh, na ktorých bol
+natrénovaný.
+
+\section{Shapleyho hodnoty}\label{sec:bg-shapley}
+
+\paragraph{Kooperatívne hry.}
+Kooperatívna hra pozostáva z množiny hráčov $N = \{1, \dots, P\}$ a charakteristickej funkcie
+$v : 2^N \to \mathbb{R}$, ktorá každej koalícii $S \subseteq N$ priraďuje hodnotu, ktorú jej členovia dosiahnu, keď
+spolupracujú, pričom $v(\emptyset) = 0$. Teória sa pýta, ako rozdeliť hodnotu $v(N)$ veľkej koalície medzi hráčov.
+
+\paragraph{Shapleyho hodnota.}
+Shapley~\cite{shapley1953} ukázal, že štyri axiómy spĺňa práve jedno rozdelenie:
+\begin{itemize}
+  \item \emph{efektívnosť}: podiely sa sčítajú na celok, $\sum_{i \in N} \phi_i(v) = v(N)$;
+  \item \emph{symetria}: dvaja hráči, ktorí prispievajú rovnako ku každej koalícii, dostanú rovnaké podiely;
+  \item \emph{nulový hráč}: hráč, ktorý k žiadnej koalícii nič nepridá, dostane nulu;
+  \item \emph{aditivita}: podiely v súčte dvoch hier sú súčtami podielov, $\phi_i(v + w) = \phi_i(v) + \phi_i(w)$.
+\end{itemize}
+Jediným riešením je Shapleyho hodnota
+\begin{equation}\label{eq:shapley}
+  \phi_i(v) = \sum_{S \subseteq N \setminus \{i\}} \frac{|S|!\,(P - |S| - 1)!}{P!}\,
+  \big(v(S \cup \{i\}) - v(S)\big).
+\end{equation}
+Ekvivalentne: nech sa hráči pripájajú ku koalícii po jednom v náhodnom poradí $\sigma$, vybranom rovnomerne zo všetkých
+$P!$ poradí, a nech $\mathrm{Pre}_i^\sigma$ označuje množinu hráčov, ktorí sa pripojia pred hráčom $i$. Potom
+\begin{equation}\label{eq:shapley-perm}
+  \phi_i(v) = \mathbb{E}_{\sigma}\big[v(\mathrm{Pre}_i^\sigma \cup \{i\}) - v(\mathrm{Pre}_i^\sigma)\big]:
+\end{equation}
+Shapleyho hodnota hráča je jeho hraničný príspevok spriemerovaný cez všetky poradia, v ktorých môže veľká koalícia
+vzniknúť.
+
+Ak hodnota prázdnej koalície nie je nulová, možno od hodnoty každej koalície odčítať $v(\emptyset)$. Shapleyho hodnoty sa tým nezmenia, pretože sa počítajú z rozdielov hodnôt koalícií. Ich súčet sa potom rovná $v(N)-v(\emptyset)$ pre pôvodnú charakteristickú funkciu.
+
+\paragraph{Prečo sa hodí na prideľovanie zásluh.}
+Ak axiómy čítame ako pravidlo pre kredit, hovoria to, čo by sme od kreditu aj tak chceli. Kredity všetkých rozhodnutí
+presne vysvetľujú výsledok (efektívnosť); rozhodnutie, ktoré nič nezmení, nedostane žiadny kredit (nulový hráč);
+rozhodnutia v rovnakej úlohe dostanú rovnaký kredit (symetria). Priemer cez poradia je dôležitý, keď rozhodnutia
+interagujú. Uvažujme epizódu, ktorá zlyhala, pretože dve z jej rozhodnutí boli nesprávne, a ktorá by uspela, iba ak by
+sa zmenili obe. V hre, ktorej hodnotou je zisk zo zmeny koalície rozhodnutí, platí $v(\{1\}) = v(\{2\}) = 0$ a
+$v(\{1, 2\}) = 1$. Zmena jedného rozhodnutia naraz v odohranej epizóde -- najbežnejší spôsob, ako sa pýtať ,,čo keby``
+-- neukáže žiadny účinok ani pri jednom rozhodnutí a obom dá nulový kredit. Odstránenie jedného rozhodnutia naraz z
+úplnej zmeny (leave-one-out) dá každému z nich celý zisk $v(N) - v(N \setminus \{i\}) = 1$, takže kredity sa sčítajú
+na dvojnásobok výsledku. Shapleyho hodnota dá každému rozhodnutiu $\tfrac{1}{2}$: na oboch záležalo a spolu presne
+vysvetľujú výsledok. Takéto interakcie sú typické pre úlohy s terminálnou odmenou, kde je odpoveď správna, iba ak sú
+správne všetky jej časti.
+
+\paragraph{Odhad vzorkovaním.}
+Rovnica~\eqref{eq:shapley} potrebuje hodnoty všetkých $2^P$ koalícií, čo je možné iba pri hŕstke hráčov.
+Rovnica~\eqref{eq:shapley-perm} ponúka štandardný odhad~\cite{castro2009,strumbelj2014}: navzorkovať $M$ poradí
+$\sigma^{(1)}, \dots, \sigma^{(M)}$ rovnomerne, vyhodnotiť hodnotu každého prefixu každého poradia a spriemerovať
+hraničné príspevky,
+\begin{equation}\label{eq:shapley-mc}
+  \hat\phi_i = \frac{1}{M} \sum_{m=1}^{M}
+  \Big(v\big(\mathrm{Pre}_i^{\sigma^{(m)}} \cup \{i\}\big) - v\big(\mathrm{Pre}_i^{\sigma^{(m)}}\big)\Big).
+\end{equation}
+Jedno poradie stojí $P + 1$ vyhodnotení $v$ (všetky jeho prefixy, od $\emptyset$ po $N$), takže odhad stojí
+$M(P + 1)$ vyhodnotení namiesto $2^P$. Ak sa $M$ poradí vyberá nezávisle a rovnomerne, stredná hodnota približného odhadu sa rovná presnej Shapleyho hodnote a rozptyl odhadu klesá úmerne $1/M$. Keďže hraničné príspevky
+pozdĺž jedného poradia sa teleskopicky sčítajú na $v(N) - v(\emptyset)$, efektívnosť platí presne pre každé
+navzorkované poradie, nielen v strednej hodnote. Varianciu možno ďalej znížiť stratifikovaným vzorkovaním alebo
+párovaním každého poradia s jeho obráteným poradím (antitetické vzorkovanie).
+
+\paragraph{Hierarchie hráčov.}
+Voľba hráčov je sama osebe modelovacím rozhodnutím. Zoskupenie elementárnych jednotiek do väčších hráčov -- slov do
+fráz, akcií do segmentov -- zníži $P$ a s ním cenu aj varianciu odhadu. Owenove hodnoty~\cite{owen1977} rozširujú
+Shapleyho hodnotu na pevnú hierarchiu skupín: skupiny hrajú Shapleyho hru medzi sebou a podiel každej skupiny sa medzi
+jej členov rozdelí hrou vo vnútri skupiny. Táto práca skúma veľkosť hráčov, \emph{segmentáciu}, ako experimentálnu
+premennú.
+
+\paragraph{Shapleyho hodnoty v strojovom učení.}
+V strojovom učení je Shapleyho hodnota najznámejšia ako spôsob vysvetľovania predpovedí: hráčmi sú vstupné príznaky a
+hodnotou koalície je predpoveď modelu, keď sú známe iba tieto príznaky~\cite{strumbelj2014,lundberg2017}. Používa sa
+aj na oceňovanie trénovacích dát~\cite{ghorbani2019} a na rozdelenie zásluh medzi agentov a komponenty
+modelov~\cite{shapleyml2022}. Vo všetkých týchto použitiach sa opakujú dve praktické otázky~\cite{shapleyml2022}.
+Prvou je cena, ktorú znižuje vzorkovanie a zoskupovanie hráčov. Druhou je, čo znamená, že hráč chýba: chýbajúci
+príznak treba niečím nahradiť -- pevnou referenčnou hodnotou, vzorkou z jeho marginálneho rozdelenia alebo vzorkou z
+podmieneného rozdelenia -- a vysvetlenie od tejto voľby závisí. Pri prideľovaní zásluh znie tá istá otázka takto: čo
+urobí agent namiesto rozhodnutia, ktoré je ,,odstránené``? Časť~\ref{sec:bg-cscredit} opisuje jednu principiálnu
+odpoveď; kapitola~\ref{chap:research} skúma niekoľko spôsobov nahradenia a vynechania akcií.
+
+\paragraph{Poradia a čas.}
+Rovnica~\eqref{eq:shapley-perm} považuje všetky poradia za rovnako prípustné. Keď sú hráčmi kroky procesu v čase,
+možno pripustiť iba poradia zlučiteľné s kauzalitou. Asymetrické Shapleyho hodnoty~\cite{frye2020} obmedzujú priemer
+na takéto poradia. Ak je prípustné iba jedno poradie, príspevok každého kroku sa rovná jeho hraničnému príspevku pri známych predchádzajúcich krokoch. V kauzálnych Shapleyho hodnotách~\cite{heskes2020} sa hodnota koalície určuje s ohľadom na kauzálne vzťahy medzi premennými. V tejto práci náhodné permutácie určujú poradie, v ktorom akcie vstupujú do koalície, nie poradie ich vykonania. Akcie zmenenej trajektórie sa vykonávajú v pôvodnom časovom poradí.
+
+\section{Shapleyho kredit pri generovaní sekvencií}\label{sec:bg-scar}
+
+SCAR~\cite{scar2025} prináša Shapleyho hodnotu do doúčania jazykových modelov z ľudskej spätnej väzby, teda do
+prostredia, ktoré túto prácu motivovalo. Vygenerovaný text sa chápe ako kooperatívna hra. Jej hráčmi sú jednotky textu
+-- tokeny, úseky alebo vety -- a hodnotou koalície je skóre, ktoré model odmeny RLHF dá textu, v ktorom sú ponechané
+iba jednotky koalície a ostatné sú vymazané. Shapleyho hodnota každej jednotky sa stane hustou odmenou na pozícii tejto
+jednotky, zmiešanou s pôvodnou terminálnou odmenou,
+\begin{equation}\label{eq:scar}
+  R_t = R_t^{\mathrm{KL}} + \alpha\,R_t^{\mathrm{Shapley}} + (1 - \alpha)\,\mathbb{1}_{t = T}\,R^{\mathrm{terminal}},
+\end{equation}
+kde $R_t^{\mathrm{KL}}$ je obvyklá penalizácia za vzďaľovanie sa od referenčného modelu a $\alpha$ vyvažuje hustý
+signál oproti terminálnemu. Autori ukazujú, že táto odmena pri nediskontovanom výnose nemení optimálnu politiku, a
+výpočet udržia v únosných medziach pomocou Owenových hodnôt nad hierarchiou segmentov získanou zo syntaktickej analýzy
+vety. Pri trénovaní metódou PPO dosahuje SCAR vyššiu odmenu ako riedka terminálna odmena aj ako rovnomerné alebo na
+pozornosti založené prerozdelenie pri generovaní so zadaným sentimentom (IMDB), sumarizácii (TL;DR) a dialógu
+(Anthropic HH): napríklad priemernú testovaciu odmenu 9.27 oproti 6.86 pri riedkej odmene na IMDB a 4.35 oproti 1.60
+na TL;DR.
+
+Dve obmedzenia metódy SCAR sú pre túto prácu kľúčové. Prvým je cena: tokeny ako hráči vyžadujú mnoho volaní modelu
+odmeny na jeden text (autori uvádzajú približne 48 GPU-hodín na tisíc trénovacích krokov pre tokeny ako hráčov oproti 7
+pre úseky, pri modeli s jednou miliardou parametrov), a preto na voľbe hráčov záleží. Druhým je zdroj hodnoty
+koalície. Pochádza z modelu odmeny natrénovaného na preferenciách medzi úplnými textami, ktorý sa pýta na čiastočné
+texty. Mnohé úlohy s terminálnou odmenou takýto model nemajú: ich odmena pochádza z pravidla alebo kontrolóra --
+overovača matematickej odpovede, sady testov, pravidiel hádanky -- ktorý vie posúdiť iba úplnú odpoveď a pre ktorý
+odpoveď s vymazanými časťami nemá zmysel. Aby sa Shapleyho rozklad dal v takých úlohách použiť, hodnota upravenej
+epizódy musí pochádzať odinakiaľ.
+
+\section{Kontrafaktuálny Shapleyho kredit}\label{sec:bg-cscredit}
+
+Li, Lee a Bareinboim~\cite{li2026phi} definujú Shapleyho kredit pre všeobecné posilňované učenie pomocou
+kontrafaktov. Hráčmi sú akcie $X_1, \dots, X_T$ jednej epizódy s pozorovaným výnosom $Y$. Hodnotou koalície $z$ je
+$f(z) = Y - Y^{z}$: pozorovaný výnos mínus výnos, ktorý by epizóda mala, keby boli akcie v $z$ znova vybrané podľa
+základnej politiky. Štandardne je základnou politikou vlastná politika agenta (\emph{self-baseline}). Kontrafaktuálna
+epizóda sa prehrá s rovnakým exogénnym šumom ako pozorovaná všade tam, kde sa stavy a akcie stále zhodujú, podľa
+schémy abdukcia--akcia--predikcia štrukturálnych kauzálnych modelov~\cite{pearl2009}. Prehratie toho istého šumu
+oddelí to, čo spôsobili rozhodnutia agenta, od toho, čo sa stalo náhodou.
+
+Výsledné hodnoty, ktoré autori nazývajú $\phi$-hodnoty, sú efektívne, $\sum_t \phi_t = Y - Y^{\mathbf{1}}$, kde
+$Y^{\mathbf{1}}$ je výnos so všetkými akciami vybranými znova. Autori dokazujú, že použitie $\phi_t$ namiesto výnosu
+dáva v strednej hodnote rovnaký gradient politiky, takže optimálna politika sa nemení; kredit nie je tvarovanie
+založené na potenciáli, ale náhrada výnosu, ktorá sa od neho líši o člen s nulovým očakávaným gradientom. V ich
+experimentoch varianta PPO trénovaná na $\phi$-hodnotách vyrieši prostredie s rozvetvením (fork) s horizontom 100 vo
+všetkých behoch, kým REINFORCE uspeje približne v 58\,\% behov a PPO približne v 5\,\%, a na kombinatorickom zámku je
+v ich porovnaní jedinou metódou, ktorá zvládne viac než desať krokov.
+
+Metóda vyžaduje simulátor, ktorý sa dá vrátiť do skoršieho stavu a ktorý vie prehrať pozorovaný šum. Epizóda potom
+stojí $(1 + M)T$ krokov prostredia namiesto $T$ a zisk je malý, keď sú odmeny husté alebo prostredie deterministické.
+Autori uvádzajú naučené modely sveta ako spôsob, ako sa simulátora zbaviť. V tejto práci odmeny zmenených trajektórií predpovedá učený model sveta. V jednej zo skúmaných metód aktér vytvorí pre jednu úlohu dve trajektórie. Zmenená trajektória sa zostavuje z akcií týchto dvoch trajektórií v zodpovedajúcich krokoch; politika v zmenených stavoch akcie nanovo nevolí. Teoretické záruky metódy opísanej v tejto časti preto nemožno automaticky preniesť na skúmanú dvojicovú metódu.
+
+\section{Modely sveta a Dreamer}\label{sec:bg-dreamer}
+
+\paragraph{Posilňované učenie založené na modeli.}
+Agent založený na modeli sa okrem politiky učí aj model prostredia -- ako sa stav zmení po akcii a aká odmena
+nasleduje -- a používa ho na plánovanie alebo na trénovanie politiky na simulovanej skúsenosti namiesto skutočnej
+interakcie. Myšlienka siaha k architektúre Dyna~\cite{sutton1991}; modely sveta naučené neurónovými sieťami zo
+surových pozorovaní~\cite{ha2018} ju sprístupnili pre vysokorozmerné vstupy.
+
+\paragraph{Dreamer.}
+Rodina algoritmov Dreamer~\cite{dreamer2020,dreamerv3} sa učí rekurentný stavovo-priestorový model (RSSM) prostredia.
+Jeho latentný stav má deterministickú časť $h_t$, ktorú z predošlého stavu a akcie aktualizuje rekurentná sieť,
+$h_t = f(h_{t-1}, z_{t-1}, a_{t-1})$, a stochastickú časť $z_t$. Z aktuálneho pozorovania kodér odvodí aposteriórne
+rozdelenie $q(z_t \mid h_t, o_t)$; bez pozorovania predpovedá dynamika apriórne rozdelenie $p(z_t \mid h_t)$. Hlavy
+nad latentným stavom $(h_t, z_t)$ rekonštruujú pozorovanie a predpovedajú odmenu a to, či epizóda pokračuje. Model sa
+trénuje na postupnostiach skutočnej skúsenosti: aposteriórne rozdelenie musí vysvetliť pozorovania a odmeny a
+apriórne musí predpovedať aposteriórne. Politika a kritik sa potom trénujú úplne v predstavách (imagination). Z
+latentných stavov skutočných epizód sa model rozvinie dopredu na pevný horizont s akciami z politiky; kritik sa učí z
+$\lambda$-výnosov predstavených odmien a aktér ich maximalizuje. DreamerV3~\cite{dreamerv3} robí tento postup robustným
+naprieč doménami s jednou sadou hyperparametrov (diskrétne latentné premenné, symetrická logaritmická transformácia
+odmien a hodnôt, vyvážené a zdola ohraničené členy KL) a ako prvý algoritmus získal diamanty v hre Minecraft od nuly,
+bez ľudských dát.
+
+\paragraph{Model sveta ako vyhodnocovateľ kontrafaktov.}
+Vlastnosťou algoritmu Dreamer, na ktorej v tejto práci záleží, nie je plánovanie, ale vyhodnocovanie. Z počiatočného latentného stavu epizódy a zadanej postupnosti prípustných akcií model sveta predpovedá odmeny bez vykonania týchto akcií v prostredí. Presne to potrebuje hodnota koalície v Shapleyho hre nad akciami: výnos epizódy, v
+ktorej boli niektoré akcie nahradené inými. Na rozdiel od modelu odmeny v SCAR sa model sveta trénuje iba na vlastnej
+skúsenosti a odmenách agenta; nepotrebuje ľudské preferencie ani hodnotenia čiastočných odpovedí a dokáže vyhodnotiť
+mnoho upravených epizód v jednej dávke. Pri simulovaní zmenenej trajektórie možno počiatočný latentný stav získať z pozorovaní skutočnej epizódy. Presnosť ďalších predpovedí závisí od toho, ako dobre sa model naučil dynamiku prostredia.
+
+\paragraph{Jednokrokový prípad.}
+Keď rozhodnutia agenta nemenia stav prostredia pred koncom epizódy -- agent si prečíta úlohu, vytvorí všetky časti
+svojej odpovede a posúdená je iba úplná odpoveď -- dynamika nemá čo rozvíjať. Imaginárny rollout upravenej epizódy sa
+potom zredukuje na jediné vyhodnotenie: predpoveď terminálnej odmeny modelom z úlohy a upravených rozhodnutí. Taká situácia nastáva v hádanke o rytieroch a klamároch opísanej v kapitole~\ref{chap:research}. V ďalších úlohách agent vykonáva niekoľko po sebe idúcich akcií, preto na vyhodnotenie odmeny zmenenej trajektórie treba simulovať prechody medzi stavmi.
+
+\paragraph{Chyby modelu.}
+Model sveta sa učí na trajektóriách agenta, preto jeho predpovede pre nové kombinácie akcií môžu byť nepresné. Chyba v predpovedi odmeny zmenenej trajektórie ovplyvňuje Shapleyho hodnoty. Aby sa presnosť prideľovania kreditu oddelila od účinnosti učenia politiky, v samostatných experimentoch sa Shapleyho hodnoty vypočítané z predpovedí modelu porovnávajú s hodnotami vypočítanými zo skutočných odmien zmenených trajektórií.
+
+\section{Zhrnutie a medzera}\label{sec:bg-gap}
+
+Shapleyho hodnoty umožňujú odhadnúť príspevok každej akcie s ohľadom na rôzne kombinácie ostatných akcií. Na ich výpočet treba určiť, čím sa nahradia akcie, ktoré nie sú v koalícii, a ako sa vyhodnotí odmena zmenenej trajektórie. SCAR na to používa model odmeny naučený na ľudských preferenciách a metóda kontrafaktuálneho kreditu simulátor prostredia. Dreamer umožňuje namiesto nich použiť vlastný model sveta agenta, učený z jeho skúseností.
+
+Nasledujúca kapitola skúma niekoľko spôsobov zostavenia koalícií a použitia Shapleyho hodnôt pri učení politiky a kritika. Ich porovnanie umožňuje overiť, či prideľovanie kreditu pri terminálnej odmene pomáha a či priemerovanie cez náhodné permutácie prináša výhodu oproti pevným poradiam.

@@ -1,0 +1,309 @@
+\chapter{Výskum}\label{chap:research}
+
+Táto kapitola skúma použitie Shapleyho hodnôt na prideľovanie kreditu v úlohách s terminálnou odmenou. Pri učení z takejto odmeny agent pozná výsledok celej epizódy, ale nevie, ktoré akcie k nemu viedli. Na odhad príspevku jednotlivej akcie navrhujeme meniť postupnosť akcií a modelom sveta predpovedať odmenu, ktorú by agent získal pri vykonaní zmenenej postupnosti. Shapleyho hodnoty zohľadňujú, že účinok zmeny jednej akcie závisí od ostatných akcií.
+
+Uvažujú sa dva hlavné spôsoby použitia získaných hodnôt: rozdelenie terminálnej odmeny medzi akcie na učenie kritika a korekcia učiaceho signálu politiky podľa príspevku každej akcie ku konečnému výsledku, bez zmeny pôvodnej odmeny a spôsobu učenia kritika. Najprv sa skúma úloha s binárnymi rozhodnutiami, v ktorej je alternatíva ku každému rozhodnutiu jednoznačne určená. Potom sa skúmajú úlohy, v ktorých akcie postupne menia stav prostredia.
+
+\section{Prideľovanie kreditu v logickej hádanke}\label{sec:r-kk}
+
+V hádanke o rytieroch a klamároch (Knights and Knaves)~\cite{smullyan1978} každá postava buď vždy hovorí pravdu (rytier), alebo vždy klame (klamár). Z výrokov postáv o sebe a o ostatných treba určiť typ každej z nich. Použitý generátor ponecháva iba hádanky s jediným riešením. Agent dostane zadanie ako postupnosť tokenov a vráti $N$ binárnych odpovedí, kde $N$ je počet postáv, 1 označuje rytiera a 0 klamára. Prostredie dá odmenu $R=1$, ak sú všetky odpovede správne, a $R=0$ inak.
+
+\subsection{Model politiky a predpoveď odmeny}\label{sec:r-kk-setup}
+
+Politikou je kodér typu transformer so štyrmi vrstvami šírky 64. Sieť v jednom prechode spracuje celé zadanie a vypočíta pravdepodobnosť, že každá postava je rytier. Z týchto pravdepodobností sa potom nezávisle navzorkuje všetkých $N$ odpovedí. Hoci pravdepodobnosti zohľadňujú celé zadanie a logické väzby medzi výrokmi, už navzorkované odpovede sa do politiky späť nepodávajú. Preto nahradenie jednej odpovede nemení ostatné. V tomto experimente epizódu tvorí jedna zložená odpoveď, nie postupnosť prechodov medzi stavmi. Práve toto nastavenie umožňuje začať výskum bez modelu dynamiky prostredia: každé binárne rozhodnutie má presne jednu alternatívu.
+
+Na vyhodnotenie zmenených odpovedí slúži samostatný transformer s troma vrstvami šírky 64. Dostane tokeny zadania spolu so zvolenou odpoveďou: reprezentácia odpovede pre každú postavu sa pripočíta k reprezentácii tokenu jej mena. Po spracovaní postupnosti sa výstupy spriemerujú a výstupná vrstva so sigmoidou predpovie pravdepodobnosť $q_\psi(x,a)$, že celá odpoveď je správna, kde $x$ je zadanie, $a$ odpoveď a $\psi$ parametre siete. Táto sieť plní v jednokrokovej úlohe úlohu modelu sveta: predpovedá iba odmenu. Učí sa na odpovediach agenta a na skutočných odmenách prostredia.
+
+\subsection{Nahrádzanie binárnych rozhodnutí a ich zoskupovanie}\label{sec:r-kk-game}
+
+Nech pôvodná odpoveď je $a=(a_1,\ldots,a_N)$. Zaradenie pozície $i$ do koalície znamená nahradenie odpovede $a_i$ hodnotou $1-a_i$, teda rytiera klamárom alebo naopak. Odmena však hodnotí celú odpoveď a oprava jedinej chyby pri ďalších chybách nemusí výsledok zmeniť. Preto sa okrem jednotlivých pozícií uvažujú aj skupiny $s$ susedných pozícií odpovede: pri $s=2$ obsahuje prvá skupina odpovede pre prvú a druhú postavu, druhá skupina pre tretiu a štvrtú atď. Skupiny sa tvoria podľa poradia, bez analýzy logických väzieb; posledná skupina môže byť kratšia. Označme $p(i)$ číslo skupiny, ktorá obsahuje odpoveď $i$. Pre koalíciu skupín $S$ má zmenená odpoveď tvar
+\begin{equation}\label{eq:r-kk-modified}
+  a_i^S=\begin{cases}1-a_i,&p(i)\in S,\\a_i,&\text{inak.}\end{cases}
+\end{equation}
+
+Hodnota koalície je zmena predpovedanej odmeny: $v(S)=q_\psi(x,a^S)-q_\psi(x,a)$. Model odmeny sa učí binárnou krížovou entropiou (BCE), ktorá pre cieľovú hodnotu $y\in[0,1]$ a predpovedanú pravdepodobnosť $q$ je $-y\log q-(1-y)\log(1-q)$:
+\begin{equation}\label{eq:r-kk-wm-loss}
+  \mathcal L_{\mathrm{wm}}=\mathbb E_{x,a,R}[\mathrm{BCE}(q_\psi(x,a),R)].
+\end{equation}
+
+Shapleyho hodnota každej skupiny sa aproximuje spriemerovaním hraničných príspevkov cez náhodné permutácie. Kladná hodnota znamená, že nahradenie odpovedí skupiny v priemere zvyšuje predpovedanú odmenu. Pôvodné odpovede preto treba posilňovať s opačným znamienkom: každá odpoveď $i$ dostane kredit $c_i=-\hat\phi_{p(i)}$, bez delenia veľkosťou skupiny. Pri učení politiky sa logaritmus pravdepodobnosti zvolenej odpovede násobí kreditom $c_i$; kladný kredit zvyšuje pravdepodobnosť pôvodnej odpovede, záporný ju znižuje. Shapleyho hodnoty sa pri výpočte gradientu považujú za konštanty. Odmena prostredia sa nemení.
+
+V tabuľke~\ref{tab:r-kk-regimes} označuje $\langle\cdot\rangle_G$ priemer cez niekoľko odpovedí na tú istú hádanku.
+
+\begin{table}[ht]
+  \centering
+  \small
+  \begin{tabularx}{\textwidth}{@{}l X l@{}}
+    \toprule
+    Metóda & Kredit $c_i$ rozhodnutia $i$ & Informácia \\
+    \midrule
+    Terminal (terminálna odmena) & $R(x,a)-\langle R\rangle_G$ & odmena \\
+    Ručné tvarovanie odmeny & $\mathbb{1}[a_i\text{ správne}]-\langle\mathbb{1}[a_i\text{ správne}]\rangle_G$ & správnosť rozhodnutí \\
+    Shapley & $-\hat\phi_{p(i)}$, $M$ poradí, skupiny veľkosti $s$ & model sveta \\
+    \midrule
+    Critic & $q_\psi(x,a)-\langle q_\psi\rangle_G$ & model sveta \\
+    Jedna zámena & $q_\psi(x,a)-q_\psi(x,a\text{ s }a_i\text{ nahradeným }1-a_i)$ & model sveta \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Kredit v troch režimoch učenia a v dvoch kontrolných metódach.}
+  \label{tab:r-kk-regimes}
+\end{table}
+Variant Critic používa predpovedanú odmenu bez nahrádzania akcií; overuje sa ním, či Shapleyho hodnoty dávajú výhodu oproti samotnej predpovedi modelu sveta. Informáciu o správnosti jednotlivých odpovedí dostáva iba variant s ručným tvarovaním odmeny.
+
+Zoskupovanie v tejto úlohe zlepšilo učenie, no pri dvoch postavách a skupinách po dvoch odpovediach má hra jediného hráča. Priemerovanie cez permutácie potom nemá zmysel: Shapleyho hodnota sa rovná rozdielu predpovedí pre pôvodnú a úplne invertovanú odpoveď. Na skúmanie rozdelenia kreditu medzi viacero krokov sa ďalej používa agent, ktorý vykonáva postupnosť operácií, namiesto toho, aby dal všetky odpovede naraz.
+
+\section{Prerozdelenie odmeny vynechávaním akcií}\label{sec:r-cells}
+
+\subsection{Agent s pracovnou pamäťou}
+
+Ďalšou úlohou je vypočítať hodnotu aritmetického výrazu, napríklad $((2+3)\cdot4)-1$. Vstupné výrazy sa skladajú z číslic 0--9, sčítania, odčítania a násobenia; zátvorky určujú poradie operácií. Aby agent mohol vykonať niekoľko medzivýpočtov, do architektúry založenej na algoritme Dreamer sa pridala pracovná pamäť: jej obsah menia akcie agenta a uchováva sa medzi krokmi.
+
+Pamäť má 16 buniek. Prvá obsahuje postupnosť vektorových reprezentácií tokenov vstupného výrazu; ostatné sú na začiatku vyplnené nulami a obsahujú po osem vektorov. Všetky vektory majú rozmer 64. Osem trénovateľných neurónových modulov (expertov) číta celú pamäť mechanizmom pozornosti. V každom kroku aktér zvolí experta a cieľovú bunku. Expert vypočíta zmeny reprezentácií tokenov pamäte, no tie sa aplikujú iba na zvolenú bunku. Agent môže výpočet ukončiť aj akciou SUBMIT: výstupný modul prečíta pamäť a vydá odpoveď. Ani expertom, ani aktérovi sa správne medzioperácie nezadávajú.
+
+V tejto verzii algoritmu Dreamer je RSSM nahradený deterministickým modelom sveta založeným na transformeri. Kodér zo štyroch blokov prevedie obsah pamäte na 100 latentných vektorov, model prechodov zo šiestich blokov predpovedá zmenu latentného stavu po použití experta na zvolenú bunku a dekodér zo štyroch blokov rekonštruuje pamäť. Model prechodov a moduly predpovedajúce odmenu dostávajú aj históriu operácií zápisu. Aktér a kritik sa učia na trajektóriách, ktoré vytvára model sveta. Parametre experta sa menia tak, aby jeho zápis zvyšoval hodnotenie výsledného stavu kritikom; vo variante s prerozdelením odmeny, opísanom nižšie, sa zohľadňuje aj predpovedaná odmena za tento zápis.
+
+Odpoveďou je posledná číslica hodnoty výrazu, teda hodnota modulo 10: pre $((2+3)\cdot4)-1=19$ je správna odpoveď 9. Odmena je 1, ak je číslica správna, a 0 inak. Počíta sa iba pri vydaní odpovede, nie pri jednotlivých zápisoch. Výstupný modul vyberá číslicu náhodne zo svojho rozdelenia a učí sa gradientom politiky: v tom istom stave pamäte sa navzorkujú štyri odpovede a gradient logaritmu pravdepodobnosti každej odpovede sa vynásobí rozdielom jej odmeny a priemernej odmeny týchto štyroch odpovedí. Model sveta sa učí rekonštruovať pamäť, predpovedať prechody medzi latentnými stavmi a samostatným výstupným modulom predpovedať pravdepodobnosť, že odpoveď vydaná v danom stave bude správna. Keď sa aktér a kritik učia na trajektóriách modelu sveta s terminálnou odmenou, jednotlivé zápisy sa neodmeňujú a odmenou za SUBMIT je táto predpoveď.
+
+\subsection{Koalície a prerozdelenie odmeny}
+
+Na rozdiel od binárnych rozhodnutí v hádanke o rytieroch a klamároch má voľba experta a bunky mnoho alternatív. Navyše nahradenie zápisu mení obsah pamäte, od ktorého závisia výsledky neskorších operácií. Skúma sa tu iné vymedzenie hodnoty koalície: namiesto voľby alternatívnej akcie sa príslušný zápis vynechá a všetky zvyšné akcie sa vykonajú v pôvodnom poradí nad výsledným obsahom pamäte.
+
+Hráčmi koaličnej hry sú skupiny piatich po sebe idúcich operácií zápisu (posledná skupina môže byť kratšia). Pre koalíciu $S$ model sveta začne z počiatočného stavu pamäte a vykoná iba akcie skupín z $S$ v ich pôvodnom poradí. Vynechaný zápis pamäť nemení. Hodnota $v(S)$ je predpoveď terminálnej odmeny po zvyšných operáciách. Shapleyho hodnoty skupín sa aproximujú ôsmimi náhodnými permutáciami; hodnota každej skupiny sa rovnomerne rozdelí medzi jej akcie.
+
+Do modelu sveta sa pridal samostatný modul, ktorý predpovedá odmenu za operáciu zápisu. Jeho cieľovými hodnotami sú vyššie vypočítané podiely Shapleyho hodnôt. Keď sa aktér a kritik učia na trajektóriách modelu sveta, predpovede tohto modulu slúžia ako priebežné odmeny; odmena za SUBMIT je nulová. Kritik sa tak učí predpovedať očakávaný výnos vypočítaný z prerozdelených odmien, a nie z pôvodnej terminálnej odmeny. Súčet vypočítaných kreditov sa rovná $v(N)-v(\emptyset)$, kde $N$ je množina všetkých skupín. Nemusí sa rovnať skutočnej odmene epizódy.
+
+V jedinom behu agent s prerozdelenou odmenou na výrazoch s dvoma operáciami odpovedal správne v 52\% prípadov oproti 24\% pri terminálnej odmene (náhodná odpoveď uhádne číslicu v 10\% prípadov) a vykonal v priemere 24 zápisov do pamäte, zatiaľ čo pri terminálnej odmene vydal odpoveď hneď. Na výrazoch s tromi a viac operáciami sa zlepšenie neprejavilo. Ak sa zápis vynechá, neskorší expert môže dostať pamäť, ktorú model sveta počas učenia videl len zriedka. Nepresné vyhodnotenie takých trajektórií sťažuje výpočet kreditu. Ďalší prístup skúma závislosti medzi operáciami bez vytvárania trajektórií s vynechanými akciami.
+
+\section{Informačné závislosti medzi akciami}\label{sec:r-alternatives}
+
+Aby bolo možné sledovať, ako neskoršie akcie používajú medzivýsledky, trénovateľní experti sa nahradili presnými aritmetickými operáciami. Agent dostane text výrazu, číselné bunky s jeho operandmi a históriu už vykonaných operácií. Zvolí sčítanie, odčítanie alebo násobenie a dve bunky s argumentmi. Výsledok sa vloží do frontu so štyrmi prvkami; keď je front plný, jeho najstarší prvok sa odstráni. Samostatná operácia skopíruje výsledok z frontu do číselnej bunky a akcia SUBMIT vyberie odpoveď z pamäte alebo z frontu. V prvom variante sú kodér a model prechodov zostavené z blokov transformera; v druhom ich nahrádzajú plne prepojené siete. Aktér a kritik dostávajú latentné vektory a informáciu o obsadených bunkách. Aktér postupne volí typ operácie, argumenty a v prípade potreby cieľové miesto.
+
+V takom prostredí možno sledovať, ktorá akcia vytvorila každú hodnotu v pamäti. Ak napríklad agent v prvom kroku zapísal číslo do bunky a v treťom kroku zvolil operáciu s touto bunkou, časť kreditu tretej akcie možno odovzdať prvej. Ktoré bunky akcia čítala, je známe z jej argumentov, ale na rozdelenie kreditu to nestačí: politika volí typ operácie, argumenty aj cieľové miesto podľa celého pozorovania vrátane hodnôt v ostatných bunkách, frontu a histórie operácií. Preto treba odhadnúť, nakoľko voľba akcie závisela od každého poľa pozorovania a prostredníctvom histórie zápisov od akcií, ktoré tieto polia zmenili. Shapleyho hodnoty umožňujú tento vplyv zmerať bez výpočtu odmien zmenených trajektórií.
+
+Hráčmi sú tu latentné vektory, ktoré kodér vytvorí z pozorovania. Pre každú koalíciu sa vektory mimo nej nahradia nulovými vektormi a hodnotou koalície je logaritmus pravdepodobnosti už zvolenej akcie vypočítaný zo zvyšných latentných vektorov a z núl na vylúčených pozíciách. Absolútne hodnoty Shapleyho hodnôt ukazujú, ktoré latentné vektory túto pravdepodobnosť ovplyvňujú silnejšie. Z derivácií výstupov kodéra podľa vstupných reprezentácií polí pozorovania sa určí, ktoré polia tieto vektory ovplyvnili. Odhady vplyvu sa normalizujú a podľa uloženej histórie zápisov sa priradia predchádzajúcim akciám.
+
+Pri prvom spôsobe odovzdávania kreditu sa časť odhadu výhody aktuálnej akcie odovzdá predchádzajúcim akciám úmerne ich vypočítanému vplyvu. Pri druhom spôsobe sa rozdeľuje samotná terminálna odmena. V oboch prípadoch sa kredit odovzdáva od posledných krokov k prvým a odovzdaný kredit sa odčíta od aktuálnej akcie, takže jeho celkový súčet sa zachová. Pri druhom spôsobe sa model navyše učí predpovedať súčet prerozdelených odmien do aktuálneho kroku (potenciál $\Phi(s_t)$). Pri simulovaní trajektórie sa k pôvodnej odmene pripočíta rozdiel potenciálov $\Phi(s_{t+1})-\Phi(s_t)$; počiatočný potenciál a potenciál po skončení epizódy sa kladú rovné nule. Pri sčítaní bez diskontovania sa pridané rozdiely navzájom zrušia, takže celkový výnos epizódy sa nezmení.
+
+Metóda meria vplyv predchádzajúcich akcií na voľbu nasledujúcich, nie ich príspevok k dosiahnutiu cieľa. Aj chybný medzivýsledok môže politiku silno ovplyvniť. Navyše sa množiny latentných vektorov, v ktorých je časť vektorov nahradená nulami, pri učení politiky nevyskytujú. Pravdepodobnosti vypočítané z takých množín preto nemusia odrážať skutočnú závislosť voľby od vylúčených vektorov. Stabilné zlepšenie sa nedosiahlo, preto sa v ďalších prístupoch hodnota koalície opäť určuje pomocou terminálnej odmeny.
+
+\section{Výmena akcií medzi trajektóriami}
+
+Vynechanie akcie jednoznačne určuje zmenenú trajektóriu, ale mení podmienky, za ktorých sa vykonávajú nasledujúce operácie. Alternatívne akcie však možno brať z iného pokusu o riešenie tej istej úlohy. Táto myšlienka sa najprv skúma v zjednodušenom aritmetickom prostredí, v ktorom sú všetky postupnosti prípustné a majú rovnakú dĺžku.
+
+\subsection{Prostredie s pevným počtom operácií}
+
+Na rozdiel od agenta s ľubovoľne meniteľnou pracovnou pamäťou sa tu v každom kroku zo zoznamu čísel vyberú dva susedné prvky a jedna z troch aritmetických operácií. Vybrané prvky sa nahradia výsledkom a ostatné si zachovajú poradie. Napríklad pre zoznam $(2,3,4)$ môže prvá operácia nahradiť dvojicu $(2,3)$ jej súčtom 5, po čom zostane zoznam $(5,4)$. Epizóda sa skončí, keď zostane jediné číslo; to sa porovná so správnou hodnotou výrazu. Počet akcií je daný počtom operácií vo vstupnom výraze.
+
+Politikou je plne prepojená sieť, ktorá z textu výrazu priamo vytvorí samostatné rozdelenie akcií pre každý krok. Akcie sa z týchto rozdelení vzorkujú nezávisle, no samotné aritmetické operácie sa vykonávajú postupne. Model sveta tvorí kodér zadania a počiatočných čísel, rekurentná sieť s hradlovanými jednotkami (GRU), ktorá predpovedá zmenu stavu po každej operácii, a výstupné moduly, ktoré rekonštruujú zoznam čísel a predpovedajú terminálnu odmenu. Na rozdiel od predchádzajúceho prostredia je nahradenie akcie v danom kroku akciou inej trajektórie v tom istom kroku vždy prípustné: dĺžka zoznamu v tomto kroku je pre obe trajektórie rovnaká.
+
+\subsection{Odhad príspevku zámen}
+
+Pre jeden výraz aktér nezávisle vytvorí dve postupnosti akcií $A$ a $B$. Na odhad príspevku akcie $a_t$ prvej postupnosti vzhľadom na akciu $b_t$ druhej sa uvažujú koalície pozícií, na ktorých sú akcie $B$ nahradené akciami $A$. Model sveta predpovedá terminálne odmeny všetkých takých kombinácií. Označme $\phi_t$ Shapleyho hodnotu zámeny na pozícii $t$ a $\hat R_A$, $\hat R_B$ predpovedané odmeny pôvodných postupností. Učiaci signál pre akciu $a_t$ je
+\begin{equation}
+  c_t^A=(R_A-R_B)- (\hat R_A-\hat R_B)+\phi_t,
+\end{equation}
+kde $R_A$ a $R_B$ sú skutočné odmeny. Pre $b_t$ sa použije signál $-c_t^A$. Chyby predpovedí pre pôvodné postupnosti sa tak započítajú oddelene od príspevku zámeny. Ak sa akcie na jednotlivých pozíciách volia nezávisle, stredná hodnota gradientu sa pri pevnom modeli sveta zachová; tento záver sa automaticky neprenáša na politiku, ktorá volí ďalšiu akciu podľa výsledku predchádzajúcej.
+
+\subsection{Tvar terminálnej odmeny}
+
+Pri binárnej odmene dostanú všetky nesprávne odpovede nulu. Ak aj model sveta predpovedá pre väčšinu zmenených trajektórií nulovú odmenu, Shapleyho hodnoty nemusia dávať užitočný signál. V opísanom aritmetickom prostredí skúmame, či pomáha rozlišovať nesprávne odpovede podľa veľkosti číselnej chyby. Nech $y$ je správna odpoveď, $\hat y$ odpoveď agenta a $d=|\hat y-y|$ absolútna chyba. Odmena za presnú odpoveď je $\mathbb{1}[d=0]$. Ďalšie dve odmeny sú $-d^2/100$ a $-L(d)/10$, kde $L(d)$ je Huberova funkcia: $L(d)=d^2/2$ pre $d\leq1$ a $L(d)=d-1/2$ inak.
+
+Model sveta predpovedá binárne číslice hodnôt $d^2$ alebo $2L(d)$ pomocou BCE. Ak $p_j$ je predpovedaná pravdepodobnosť jednotky v číslici $j$, očakávaná hodnota je $\sum_j2^jp_j$. Po preškálovaní a zmene znamienka vznikne predpoveď odmeny. Vo variantoch s dodatočnou odmenou za presnú odpoveď sa predpovedá aj pravdepodobnosť, že odpoveď je správna. Vo variante bez Shapleyho hodnôt je učiacim signálom rozdiel skutočných terminálnych odmien oboch postupností.
+
+Minimalizácia číselnej chyby nie je to isté ako maximalizácia pravdepodobnosti správnej odpovede: politika, ktorá sa vždy pomýli o jednotku, môže získať vyššiu očakávanú odmenu než politika, ktorá zvyčajne odpovedá správne, no občas sa výrazne pomýli. V overených konfiguráciách obe nebinárne odmeny znížili podiel správnych odpovedí. Pridanie odmeny za presnú zhodu problém neodstránilo. Preto sa v ďalších prístupoch používa binárna odmena.
+
+\subsection{Výmena skúseností medzi politikami}
+
+V opísanom aritmetickom prostredí sa namiesto jedného aktéra používajú štyria aktéri s nezávislými parametrami a spoločným modelom sveta. Každý vytvorí vlastnú postupnosť operácií pre ten istý výraz. Tak vznikne niekoľko alternatívnych akcií, ktoré možno navzájom porovnať. Z ich trajektórií sa vyberie tá, ktorá získala najvyššiu skutočnú odmenu. Pre každého aktéra s nižšou odmenou sa zostaví koaličná hra: zaradenie pozície do koalície znamená nahradenie jeho akcie akciou víťaza v tom istom kroku. Model sveta predpovedá odmenu každej výslednej postupnosti.
+
+Shapleyho hodnoty sa používajú v dodatočnej stratovej funkcii aktéra. Kladná hodnota zvyšuje pravdepodobnosť akcie víťaza, záporná pravdepodobnosť vlastnej akcie. Na opravu nesúladu medzi súčtom Shapleyho hodnôt a skutočným rozdielom odmien sa tento nesúlad rovnomerne rozdelí medzi pozície, na ktorých sa akcie líšia. Výsledný kredit sa zmieša s rovnomerným rozdelením rozdielu odmien medzi tieto pozície. Na zachovanie rozmanitosti sa navyše penalizujú zhodné akcie, ale iba medzi neúspešnými trajektóriami.
+
+Preberanie akcií víťaza urýchlilo učenie v porovnaní s nezávislými aktérmi, a to s váhami podľa Shapleyho hodnôt aj pri rovnomernom rozdelení rozdielu odmien; dodatočný prínos Shapleyho hodnôt sa spoľahlivo nepotvrdil. V ďalšom variante sa podľa Shapleyho hodnôt vyberali akcie novej postupnosti, ktorá sa potom overila v prostredí. V krátkom predbežnom experimente s učeným modelom sveta (jeden beh) tento variant nepreukázal výhodu oproti dodatočnému nezávislému pokusu politiky. Ďalšie prístupy preto používajú Shapleyho hodnoty v učiacom signáli už zvolených akcií, bez vykonávania nových kombinácií v prostredí.
+
+\section{Prideľovanie kreditu v sekvenčnej politike algoritmu Dreamer s RSSM}\label{sec:r-rssm}
+
+V predchádzajúcom aritmetickom prostredí politika volila všetky akcie naraz. Na overenie Shapleyho hodnôt v algoritme Dreamer, kde voľba ďalšej akcie závisí od stavu po predchádzajúcej, sa skúma rekurentný model sveta a sekvenčná politika. Aby sa vyčlenil problém prideľovania kreditu, úloha neobsahuje trénovateľných expertov ani zložité spracovanie textu.
+
+\subsection{Úloha so závislými akciami: Modsum}\label{sec:r-modsum}
+
+Na skúmanie vplyvu vzdialenosti medzi navzájom závislými akciami sa používa syntetická úloha Modsum (súčet modulo tri). Agent dostane cieľový vektor $g\in\{0,1,2\}^{K}$ a postupne volí $H$ akcií $a_t\in\{0,1,2\}$, kde $H$ je párne. Na konci epizódy sa kontrolujú súčty akcií zvolených s odstupom $H/2$ krokov:
+\begin{equation}\label{eq:r-modsum}
+  (a_i+a_{i+H/2})\bmod 3=g_i,\qquad i=1,\ldots,K,
+  \qquad K=\min(H/2-1,4).
+\end{equation}
+Odmena je 1, ak platí všetkých $K$ podmienok, a 0 inak. Napríklad pre cieľovú hodnotu $g_i=2$ podmienku spĺňajú dvojice akcií $(0,2)$, $(1,1)$ a $(2,0)$. Zmena jednej akcie dvojice môže podmienku porušiť a zmena oboch ju môže opäť splniť. Pozorovanie obsahuje cieľový vektor (hodnoty preškálované do intervalu $[-1,1]$) a doteraz zvolené akcie zakódované ako $(a_t+1)/3$; ešte nezvolené pozície sú nulové. Napríklad pri $H=8$ sa kontrolujú dvojice $(a_1,a_5)$, $(a_2,a_6)$ a $(a_3,a_7)$, zatiaľ čo $a_4$ a $a_8$ odmenu neovplyvňujú. Pravdepodobnosť úspechu pri rovnomerne náhodných akciách je $3^{-K}$. Obmedzenie počtu podmienok na štyri umožňuje zväčšovať vzdialenosť medzi prepojenými akciami bez toho, aby sa táto pravdepodobnosť po dosiahnutí $K=4$ ďalej znižovala.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.90\textwidth]{research/sk/modsum_dependencies.png}
+  \caption{Tri obmedzenia úlohy Modsum pri horizonte $H=8$. Akcie $a_4$ a $a_8$ sa na žiadnom obmedzení nezúčastňujú.}
+  \label{fig:r-modsum-dependencies}
+\end{figure}
+
+\subsection{Model sekvenčnej voľby akcií}
+
+Na riešenie úlohy Modsum sa používa zjednodušený Dreamer s RSSM (rekurentným stavovo-priestorovým modelom opísaným v kapitole o teoretických základoch). V každom kroku aktér dostane stav zostavený z aktuálneho pozorovania a číslo kroku a zvolí jednu z troch akcií. Na rozdiel od predchádzajúceho aritmetického prostredia rozdelenie akcií v ďalšom kroku závisí od už vykonaných akcií. Stav $s_t=(h_t,z_t)$ sa skladá z deterministického stavu $h_t$ rekurentnej siete GRU a kategorických náhodných premenných $z_t$. Kodér, dekodér, moduly predpovedajúce rozdelenia a odmenu, aktér aj kritik sú zostavené z plne prepojených vrstiev. GRU aktualizuje $h_t$ z predchádzajúceho stavu, zvolenej akcie a čísla kroku. Apriórne rozdelenie $z_t$ sa počíta z $h_t$, aposteriórne z $h_t$ a zakódovaného pozorovania. Aktér a kritik dostávajú $s_t$ a číslo kroku. Modul odmeny predpovedá pravdepodobnosť úspechu tak, že na svoj výstup použije sigmoidu.
+
+Model sveta sa učí na uložených skutočných epizódach. Stratová funkcia sa skladá zo strednej kvadratickej chyby rekonštrukcie pozorovaní, z binárnej krížovej entropie medzi predpovedanou a skutočnou terminálnou odmenou a z dvoch členov Kullbackovej--Leiblerovej divergencie medzi aposteriórnym a apriórnym rozdelením. V prvom člene je pri výpočte gradientu pevné aposteriórne rozdelenie (váha $0.5$), v druhom apriórne (váha $0.1$). Obe divergencie sú zdola ohraničené hodnotou $0.25$. Pri učení RSSM sa kategórie vzorkujú z aposteriórneho rozdelenia a pri spätnom prechode gradient prechádza cez ich pravdepodobnosti. Pri simulovaní krokov bez nových pozorovaní možno kategórie buď vzorkovať z apriórneho rozdelenia, alebo namiesto nich použiť priamo pravdepodobnosti kategórií. V druhom prípade je predpoveď odmeny pre daný počiatočný latentný stav a postupnosť akcií reprodukovateľná. Ktorá možnosť sa používa, je uvedené pri opise každej metódy.
+
+\subsection{Znižovanie rozptylu gradientu}
+
+Na tomto modeli Dreamer sa skúmajú dva spôsoby zmeny učiaceho signálu politiky. Prvý má znížiť rozptyl odhadu gradientu bez zmeny jeho strednej hodnoty. V metóde gradientu politiky dávajú náhodne zvolené akcie a získané odmeny rôzne odhady gradientu aj pri nezmenených parametroch siete. Na zníženie tohto rozptylu sa skúma použitie predpovedí modelu sveta ako kontrolnej premennej. Od pôvodného odhadu gradientu sa odčíta časť vypočítaná z predpovede a pripočíta sa stredná hodnota odčítanej časti. Pri splnení podmienky uvedenej nižšie sa stredná hodnota gradientu zachová.
+
+Nech $f(s,a)$ je číselné hodnotenie akcie vypočítané z predpovedí modelu sveta, $b(s)$ základná hodnota nezávislá od zvolenej akcie, $\mathcal A$ množina prípustných akcií a $\theta$ parametre politiky. Hodnotenie sa najprv centruje vzhľadom na aktuálnu politiku:
+\begin{equation}\label{eq:r-cv-center}
+  \bar f(s,a)=f(s,a)-\sum_{a'\in\mathcal A}\pi_\theta(a'\mid s)f(s,a').
+\end{equation}
+Pri terminálnej odmene $R$ je príspevok kroku $t$ k odhadu gradientu
+\begin{equation}\label{eq:r-cv}
+  \nabla_\theta\log\pi_\theta(a_t\mid s_t)\big(R-b(s_t)-w_t\bar f(s_t,a_t)\big)
+  +w_t\sum_{a\in\mathcal A}\nabla_\theta\pi_\theta(a\mid s_t)\bar f(s_t,a),
+\end{equation}
+kde $w_t\ge0$ je koeficient korekcie pre krok $t$. Ak sa $a_t$ vzorkuje z rozdelenia $\pi_\theta(\cdot\mid s_t)$ a hodnoty $\bar f$ a $w_t$ sú získané nezávisle od tejto voľby a pri výpočte gradientu sa považujú za konštanty, stredné hodnoty odčítanej a pripočítanej časti sa rovnajú: $\pi(a\mid s)\nabla\log\pi(a\mid s)=\nabla\pi(a\mid s)$. Chyba predpovede teda môže zvýšiť rozptyl, ale sama osebe nemení strednú hodnotu pôvodného odhadu. Neodstraňuje to chyby gradientu, ak samotná trajektória a jej odmena pochádzajú z nepresného modelu sveta.
+
+Aktér sa učí na skutočných trajektóriách a na trajektóriách, ktoré model sveta vytvorí z počiatočných pozorovaní skutočných epizód; pri vytváraní týchto predstavených trajektórií sa kategórie RSSM vzorkujú. Koeficient $w_t$ určuje, aká časť korekcie sa odčíta. Nastavuje sa podľa predchádzajúcich aktualizácií, zvlášť pre skutočné a predstavené trajektórie. Pôvodný odhad gradientu a korekcia sa pritom považujú za gradienty podľa výstupov aktéra pred funkciou softmax (logitov): $w_t$ je pomer priemerného súčinu týchto dvoch veličín k priemernému štvorcu korekcie. Takáto hodnota minimalizuje rozptyl ich rozdielu. Priemery sa exponenciálne vyhladzujú a koeficient je obmedzený na interval $[0,1.5]$.
+
+Ako $f(s,a)$ sa používajú tri hodnotenia vypočítané pomocou RSSM. Pre každý stav pred akciou sa vytvoria dve postupnosti: prvá začína akciou 0, druhá akciou $a$; zvyšné akcie nezávisle volí aktuálna politika v modeli sveta a namiesto vzorkovania kategórií sa používajú ich pravdepodobnosti. Všetky varianty odhadujú rozdiel predpovedaných terminálnych odmien. Prvý variant odhaduje rozdiel $Q(s,a)-Q(s,0)$, kde $Q$ je očakávaná terminálna odmena pri voľbe danej akcie a ďalšom nasledovaní aktuálnej politiky. Na jeho odhad sa spriemerujú predpovede pre dve nezávisle vytvorené dvojice pokračovaní. Pre Shapleyho odhad sa z dvoch získaných pokračovaní zostaví spoločná postupnosť nasledujúcich akcií: pravdepodobnosť $p$ sa zvolí rovnomerne z $[0,1]$ a na každej nasledujúcej pozícii sa akcia vezme z prvého pokračovania s pravdepodobnosťou $p$ a z druhého s pravdepodobnosťou $1-p$. Po prvej akcii obe porovnávané trajektórie používajú toto spoločné pokračovanie. Hráčmi koaličnej hry sú tu pozície akcií od aktuálneho kroku po koniec epizódy; Shapleyho hodnota aktuálnej pozície je zmena odmeny pri nahradení akcie 0 akciou $a$ spriemerovaná cez podmnožiny nasledujúcich pozícií. Rovnomerná voľba spoločnej pravdepodobnosti $p$ zabezpečuje, že každá veľkosť podmnožiny je rovnako pravdepodobná. Vo variante Banzhafa je pravdepodobnosť zaradenia každej pozície pevne $1/2$, takže všetky podmnožiny sú rovnako pravdepodobné.
+
+V experimentoch Shapleyho variant nepriniesol štatisticky významnú výhodu ani oproti odhadu $Q$, ani oproti učeniu bez korekcie. Na úlohe Modsum s $H=6$ po 600 aktualizáciách (plne prepojené vrstvy šírky 48, 20 behov s rôznymi počiatočnými hodnotami generátora náhodných čísel) bol podiel vyriešených úloh 0.34 so Shapleyho korekciou, 0.36 s $Q$, 0.33 s Banzhafom a 0.33 bez korekcie. Rozdiel medzi Shapleyho variantom a učením bez korekcie je 0.006 a nie je štatisticky významný ($p=0.73$; spôsob overenia je opísaný v časti~\ref{sec:r-pair-prelim}). Nastavovaný koeficient zostal malý (v priemere okolo 0.4) a korekcia znížila rozptyl odhadu gradientu podľa logitov na skutočných trajektóriách najviac o 6\%. Ďalej sa preto skúma priamejší prístup: korigovať odhad výhody každej už zvolenej akcie Shapleyho hodnotou vypočítanou pre celú dvojicu trajektórií.
+
+\section{Prideľovanie kreditu cez dve trajektórie v algoritme Dreamer}\label{sec:r-pair}
+
+Na rozdiel od výmeny skúseností medzi viacerými aktérmi tu obe trajektórie vytvára jedna politika. Ich kombinácie sa v prostredí nevykonávajú a nestávajú sa vzormi na napodobňovanie: model sveta slúži iba na odhad príspevku už zvolených akcií. Táto metóda mení učiaci signál aktéra priamo, bez výpočtu strednej hodnoty korekcie cez všetky prípustné akcie ako v predchádzajúcom prístupe. Kritik sa učí predpovedať pôvodnú terminálnu odmenu.
+
+\subsection{Koalície nad dvojicou trajektórií}
+
+Jeden aktér rieši tú istú úlohu dvakrát. V každom pokuse volí akcie podľa aktuálneho stavu; náhodná voľba akcií v jednom pokuse nezávisí od náhodnej voľby v druhom. Vzniknú dve trajektórie rovnakej dĺžky $H$: $A=(a_1,\ldots,a_H)$ s terminálnou odmenou $R_A$ a $B=(b_1,\ldots,b_H)$ s odmenou $R_B$. Ani jedna z nich nemusí byť úspešná.
+
+Hráčmi sú čísla krokov $N=\{1,\ldots,H\}$. Zaradenie kroku $t$ do koalície $S$ znamená nahradenie akcie $b_t$ druhej trajektórie akciou $a_t$ prvej:
+\begin{equation}\label{eq:r-hybrid}
+  c_t(S)=\begin{cases}
+    a_t, & t\in S,\\
+    b_t, & t\notin S.
+  \end{cases}
+\end{equation}
+Výsledná postupnosť $C(S)=(c_1(S),\ldots,c_H(S))$ sa nazýva hybridná. Poradie zámen určuje iba to, ktoré pozície patria do koalície; pri simulovaní akcií sa ich čísla krokov nemenia. Ak $a_t=b_t$, zaradenie pozície $t$ postupnosť nezmení a jej Shapleyho hodnota je nulová.
+
+\paragraph{Hodnota koalície.}
+Označme $F_\psi(s_0^A,C)$ predpoveď terminálnej odmeny, ktorú model sveta s parametrami $\psi$ získa vykonaním postupnosti $C$ z počiatočného latentného stavu $s_0^A$ prvej trajektórie s použitím pravdepodobností kategórií namiesto ich vzorkovania. Ak sa postupnosť zhoduje s niektorou z pôvodných, použije sa jej známa odmena. Hodnota koalície je
+\begin{equation}\label{eq:r-worth}
+  v(S)=\begin{cases}
+    R_B, & C(S)=B,\\
+    R_A, & C(S)=A,\\
+    F_\psi(s_0^A,C(S)), & \text{inak.}
+  \end{cases}
+\end{equation}
+Pre trajektórie vykonané v prostredí pochádzajú $R_A$ a $R_B$ z prostredia. Pre trajektórie vytvorené modelom sveta sú to jeho predpovede. V druhom prípade obe trajektórie začínajú v tom istom latentnom stave a v ďalších prechodoch sa namiesto vzorkovania kategórií používajú ich pravdepodobnosti. Rovnaké akcie preto dávajú rovnaké predpovede.
+
+Pre každú náhodnú permutáciu čísel krokov začneme postupnosťou $B$ a jej akcie nahrádzame akciami $A$ v poradí danom permutáciou. Rozdiel odmien pred zámenou a po nej je príspevkom tejto zámeny. Spriemerovanie príspevku cez $M$ permutácií dáva približnú Shapleyho hodnotu $\hat\phi_t$ (rovnica~\eqref{eq:shapley-mc}). Jedna permutácia vyžaduje vyhodnotiť $H-1$ medziľahlých postupností dĺžky $H$, takže implementácia vykoná $MH(H-1)$ prechodov modelu sveta na dvojicu.
+
+Keďže krajnými hodnotami každého poradia sú $R_B$ a $R_A$, súčet príspevkov všetkých zámen sa rovná ich rozdielu:
+\begin{equation}\label{eq:r-eff}
+  \sum_{t=1}^H\hat\phi_t=R_A-R_B.
+\end{equation}
+Táto rovnosť platí aj pri nepresných predpovediach medziľahlých odmien. Chyby modelu môžu zmeniť kredit jednotlivej akcie, ale nie jeho súčet cez trajektóriu.
+
+\paragraph{Príklad.}
+Nech $H=3$, $R_A=1$ a $R_B=0$. Tabuľka~\ref{tab:r-example} uvádza ilustračné predpovede odmeny pre dve poradia zámen; $\Delta_t$ je zmena odmeny pri zámene na pozícii $t$. Obrázok~\ref{fig:r-pair-permutation} znázorňuje prvé poradie.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.90\textwidth]{research/sk/pair_permutation.png}
+  \caption{Postupné nahrádzanie akcií $B$ akciami $A$ pri jednej permutácii. Vnútorné odmeny sú ilustračné.}
+  \label{fig:r-pair-permutation}
+\end{figure}
+
+\begin{table}[ht]
+  \centering
+  \small
+  \begin{tabular}{@{}llccc@{}}
+    \toprule
+    Poradie & Hodnoty koalícií & $\Delta_1$ & $\Delta_2$ & $\Delta_3$ \\
+    \midrule
+    $(1,2,3)$ & $0\to0.2\to0.9\to1$ & 0.2 & 0.7 & 0.1 \\
+    $(3,1,2)$ & $0\to0.4\to0.5\to1$ & 0.1 & 0.5 & 0.4 \\
+    \midrule
+    Priemer & & 0.15 & 0.60 & 0.25 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Ilustračný odhad Shapleyho hodnôt z dvoch permutácií. Krajné hodnoty sú odmeny pôvodných trajektórií.}
+  \label{tab:r-example}
+\end{table}
+
+V príklade má najväčší priemerný príspevok zámena druhej akcie. Aj keď majú obe pôvodné trajektórie rovnakú odmenu, ich kombinácie môžu mať iné odmeny. Jednotlivé Shapleyho hodnoty sa preto môžu líšiť od nuly aj pri nulovom súčte.
+
+\subsection{Použitie Shapleyho hodnôt pri učení aktéra}
+
+Pri učení aktéra z terminálnej odmeny v tu použitom variante metódy aktér--kritik je učiacim signálom akcie $a_t$ rozdiel $R_A-V(s_t^A)$, kde $V(s_t^A)$ je výnos predpovedaný kritikom zo stavu pred akciou. Kladný rozdiel pri učení aktéra zvyšuje pravdepodobnosť zvolenej akcie, záporný ju znižuje. Aby sa zohľadnil príspevok konkrétnej akcie k výsledku, od jej Shapleyho hodnoty sa odčíta priemerný príspevok na krok $(R_A-R_B)/H$ a rozdiel sa vynásobí dĺžkou trajektórie:
+\begin{equation}\label{eq:r-delta}
+  d_t=H\hat\phi_t-(R_A-R_B).
+\end{equation}
+Korekcia $d_t$ s koeficientom $\alpha$ sa pripočíta k bežnému učiacemu signálu prvej trajektórie a odčíta od signálu druhej:
+\begin{align}
+  \tilde A_t^A &= R_A-V(s_t^A)+\alpha d_t,\label{eq:r-adv-a}\\
+  \tilde A_t^B &= R_B-V(s_t^B)-\alpha d_t.\label{eq:r-adv-b}
+\end{align}
+Koeficient $\alpha=0.5$ určuje silu korekcie. Ak je príspevok nahradenia $b_t$ akciou $a_t$ väčší než priemerný príspevok, odhad výhody $a_t$ sa zvýši a odhad pre $b_t$ sa zníži. Napríklad pre druhú akciu z tabuľky~\ref{tab:r-example} dostaneme $d_2=3\cdot0.60-1=0.8$. Pri $\alpha=0.5$ sa k bežnému odhadu výhody $a_2$ pripočíta $0.4$ a od odhadu pre $b_2$ sa $0.4$ odčíta. Ak sa rozdiel odmien rozdelí rovnomerne medzi všetky kroky, $\hat\phi_t=(R_A-R_B)/H$, všetky korekcie sú nulové. Z~\eqref{eq:r-eff} vyplýva $\sum_t d_t=0$. Vzorec odmeny prostredia ani pravidlo výpočtu cieľových hodnôt kritika sa nemenia. Nulový súčet korekcií však neznamená, že sa pôvodný gradient politiky zachová: každý člen sa násobí deriváciou logaritmu pravdepodobnosti svojej akcie.
+
+\subsection{Učenie na skutočných a simulovaných trajektóriách}
+
+Po počiatočnom zbere skúseností aktér v každej iterácii vykoná v prostredí dvojice trajektórií. Pre časť týchto úloh sa z počiatočných pozorovaní navyše vytvoria dvojice trajektórií v modeli sveta. Pre každú dvojicu sa zvlášť vypočítajú Shapleyho hodnoty a korekcie~\eqref{eq:r-adv-a}--\eqref{eq:r-adv-b}; aktér minimalizuje záporný priemer logaritmov pravdepodobností zvolených akcií vynásobených korigovanými odhadmi výhody. Stratová funkcia obsahuje aj člen, ktorý odmeňuje vyššiu entropiu rozdelenia akcií, teda bráni príliš skorému ustáleniu na jednej voľbe. Latentné stavy a odhady výhody sa pri aktualizácii aktéra považujú za konštanty.
+
+Na všetkých krokoch skutočnej trajektórie sa kritik učí predpovedať jej skutočnú terminálnu odmenu a na všetkých krokoch predstavenej trajektórie terminálnu odmenu predpovedanú modelom sveta. Používa sa binárna krížová entropia. Straty na skutočných a predstavených trajektóriách majú rovnakú váhu. Skutočné epizódy sa ukladajú do zásobníka, z ktorého sa vyberajú dáta na samostatnú aktualizáciu modelu sveta. Na rozdiel od DreamerV3 sa aktér učí aj na skutočných trajektóriách; namiesto $\lambda$-výnosov sa používa terminálna odmena a dĺžka epizódy je pevná.
+
+\subsection{Kontrolné metódy}
+
+Aby sa overilo, či pomáha práve priemerovanie podľa Shapleyho hodnôt, porovnáva sa s jednoduchšími spôsobmi rozdelenia kreditu. Všetky dvojicové varianty používajú tú istú architektúru a rovnice~\eqref{eq:r-adv-a}--\eqref{eq:r-adv-b}; líšia sa iba spôsobom získania $\hat\phi_t$ (tabuľka~\ref{tab:r-controls}).
+
+\begin{table}[ht]
+  \centering
+  \small
+  \begin{tabularx}{\textwidth}{@{}lX@{}}
+    \toprule
+    Metóda & Výpočet kreditu \\
+    \midrule
+    Rovnomerný & $(R_A-R_B)/H$ pre každú pozíciu. Bežná metóda aktér--kritik na dvojicových dátach. \\
+    Podľa rozdielov & $(R_A-R_B)/D$ pre pozície, kde $a_t\neq b_t$ ($D$ je ich počet); ostatné dostanú nulu. Pri $D=0$ je kredit nulový. \\
+    Pevné poradie & Priemer hraničných príspevkov v priamom a v obrátenom poradí časových pozícií. Pri $M=4$ sa každé poradie počíta dvakrát. \\
+    Shapley & Priemer hraničných príspevkov cez $M$ nezávislých náhodných permutácií. \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Kontrolné metódy dvojicového prideľovania kreditu.}
+  \label{tab:r-controls}
+\end{table}
+
+Rovnomerná metóda (Uniform) a rozdelenie iba medzi odlišné akcie (Changed Uniform) nevyžadujú predpoveď odmien hybridných trajektórií. Pevné poradie (Fixed Order), podobne ako Shapley, vyhodnocuje kombinácie akcií modelom sveta, ale používa iba dve dané poradia zámen. Doplnkový variant Terminal používa bežnú metódu aktér--kritik bez vytvárania dvojíc.
+
+\subsection{Predbežné porovnanie na úlohe Modsum}\label{sec:r-pair-prelim}
+
+Dvojicová metóda a kontrolné metódy sa porovnali na úlohe Modsum s $H=8$, kde je pravdepodobnosť úspechu náhodnej politiky $1/27$. Použil sa malý model: plne prepojené vrstvy šírky 48 a latentná časť stavu tvorená štyrmi kategorickými premennými so štyrmi hodnotami. Pri každej aktualizácii aktér vykonal v prostredí 32 dvojíc trajektórií a v modeli sveta vytvoril ďalších 16 dvojíc; učenie trvalo 3000 aktualizácií. Presnosť je podiel úloh, ktoré politika vyrieši pri voľbe najpravdepodobnejších akcií; počas učenia sa merala každých 250 aktualizácií na 768 úlohách a konečná presnosť sa merala po učení na 2048 úlohách. Priemerná presnosť počas učenia je priemer týchto priebežných meraní. Každá metóda sa spustila s viacerými počiatočnými hodnotami generátora náhodných čísel. Pri rovnakej hodnote metódy začínajú s rovnakými parametrami sietí a dostávajú rovnaké prvé úlohy, preto sa metódy porovnávali podľa rozdielov výsledkov v každom behu a významnosť sa posudzovala permutačným testom, ktorý mení znamienka týchto rozdielov.
+
+Za 3000 aktualizácií dosiahli Shapley a pevné poradie konečnú presnosť aspoň 95\% v 9 behoch z 10, zatiaľ čo rovnomerný kredit, rozdelenie podľa rozdielov a bežná metóda aktér--kritik bez dvojíc ani v jednom (obrázok~\ref{fig:r-h8-controls}). V priemernej presnosti počas učenia obe metódy, ktoré vyhodnocujú hybridné postupnosti modelom sveta, prekonali každú z ostatných troch ($p=0.002$, najmenšia možná hodnota pri 10 behoch).
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.85\textwidth]{research/sk/modsum_h8_exp47.png}
+  \caption{Presnosť na úlohe Modsum pri $H=8$, priemer cez 10 behov. Krivka Terminálny zodpovedá bežnej metóde aktér--kritik bez dvojíc trajektórií.}
+  \label{fig:r-h8-controls}
+\end{figure}
+
+Rozdiel medzi Shapleyho metódou a pevným poradím v týchto behoch nie je významný. Pri $M=4$ vykonávajú obe metódy rovnaký počet akcií v prostredí a rovnaký počet prechodov modelu sveta: pevné poradie tiež počíta štyri poradia zámen, pretože priame a obrátené poradie opakuje dvakrát. Líšia sa iba voľbou poradí. Pri $M=16$ je na výpočet kreditu potrebných štyrikrát viac prechodov modelu sveta. Aby sa overilo, či priemerovanie cez náhodné permutácie niečo prináša, tieto dve metódy a Shapley s $M=16$ sa porovnali na ďalších 30 behoch s inými počiatočnými hodnotami (obrázok~\ref{fig:r-h8-orders}). Priemerná presnosť počas učenia bola 0.33 pre pevné poradie, 0.40 pre Shapley s $M=4$ a 0.45 pre Shapley s $M=16$ a konečná presnosť 0.69, 0.80 a 0.84. Pri rovnakom počte aktualizácií je priemerná presnosť počas učenia pri Shapley s $M=4$ vyššia než pri pevnom poradí ($p=0.006$) a pri Shapley s $M=16$ ešte vyššia ($p<0.0001$); prechod z $M=4$ na $M=16$ ju tiež zvýšil ($p=0.03$). Ide o počet aktualizácií, nie o spotrebovaný čas: pri $M=16$ pripadá na každú aktualizáciu štyrikrát viac prechodov modelu sveta.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.85\textwidth]{research/sk/modsum_h8_exp49.png}
+  \caption{Presnosť na úlohe Modsum pri $H=8$, priemer cez 30 behov: pevné poradie a Shapley s $M=4$ a $M=16$.}
+  \label{fig:r-h8-orders}
+\end{figure}
+
+Toto pozorovanie sa získalo na jednej úlohe a pre jednu veľkosť modelu. S väčším modelom sa rozdiel medzi Shapleyho metódou a pevným poradím nepozoroval; podrobné porovnanie uvádza experimentálna kapitola.
+
+\section{Pracovná pamäť so symbolickým expertom}\label{sec:r-sat}
+
+Po preskúmaní dvojicovej metódy na úlohe Modsum sa overila jej použiteľnosť pre agenta s pracovnou pamäťou a hotovým výpočtovým modulom. Namiesto aritmetických operácií má agent k dispozícii experta na problém splniteľnosti booleovskej formuly (SAT): treba rozhodnúť, či existuje priradenie hodnôt premenným, pri ktorom je formula pravdivá. Vstupné pozorovanie obsahuje textový pokyn, ktoré formuly treba zostaviť alebo vyriešiť a kam zapísať výsledok. Bunky obsahujú formuly v konjunktívnom normálnom tvare (konjunkcie disjunkcií premenných a ich negácií) alebo výsledky dopytov. Aktér volí operáciu a čísla zdrojových a cieľovej bunky. Operácia AND vytvorí konjunkciu formúl dvoch buniek a SOLVE odovzdá formulu zo zvolenej bunky presnému SAT riešiču. Riešič prechádza priradenia hodnôt premenným a vráti prvé splňujúce priradenie v pevnom poradí alebo oznámi, že také priradenie neexistuje. Výsledok sa zapíše do bunky zvolenej aktérom, ktorou môže byť aj zdrojová bunka. Aby sa za správny nepovažoval výsledok riešenia inej formuly, kontroluje sa nielen priradenie, ale aj formula odovzdaná riešiču. Odmena sa udeľuje na konci epizódy.
+
+Namiesto RSSM sa používa deterministický model sveta: plne prepojený kodér prevedie pozorovanie na latentný vektor, model prechodov predpovedá zmenu vektora z akcie a čísla kroku, dekodér rekonštruuje pozorovanie a samostatný výstupný modul predpovedá terminálnu odmenu. Aktér volí operáciu a adresy buniek, kritik hodnotí stav. Aktér sa učí s tou istou dvojicovou korekciou~\eqref{eq:r-adv-a}--\eqref{eq:r-adv-b}. Agent sa najprv učí vybrať hotovú formulu, potom zostaviť konjunkciu a odovzdať ju riešiču. Náročnosť sa zvyšuje až na niekoľko dopytov v jednej epizóde. Okrem posilňovaného učenia aktér opakuje vlastné úspešné postupnosti akcií uložené v zásobníku; referenčné programy sa nepoužívajú. Zostavenie a vyriešenie jedného dopytu zvládli všetky metódy: podiel správnych odpovedí dosiahol 100\%. Na úlohách s dvoma zloženými dopytmi bol 15.9\% pri učení bez dvojicovej korekcie (Terminal), 29.5\% pri rozdelení kreditu iba medzi odlišné akcie (Changed Uniform) a 22.5\% so Shapleyho hodnotami. Každá metóda sa spustila iba raz, preto tieto rozdiely nemožno považovať za spoľahlivé.
+
+\section{Závery výskumu}\label{sec:r-summary}
+
+Na ďalšie overenie sa zvolila dvojicová metóda prideľovania kreditu v algoritme Dreamer s RSSM. Používa alternatívne akcie z druhej trajektórie tej istej politiky a mení odhad výhody bez zmeny pravidla výpočtu cieľových hodnôt kritika. Hlavný predbežný výsledok sa získal na úlohe Modsum s $H=8$ a malým modelom: pri rovnakom počte akcií v prostredí a prechodov modelu sveta prinieslo priemerovanie príspevkov cez štyri náhodné permutácie štatisticky významnú výhodu v priemernej presnosti počas učenia oproti dvom pevným poradiam zámen ($p=0.006$, 30 behov). Experimentálna kapitola porovnáva metódu s bežným učením, rovnomerným rozdelením kreditu a pevnými poradiami zámen a vyhodnocuje aj dodatočné výpočty modelu sveta. Konečná konfigurácia agenta zatiaľ nie je určená.

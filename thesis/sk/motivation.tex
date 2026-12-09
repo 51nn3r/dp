@@ -1,1 +1,12 @@
-\chapter*{Motivácia}\label{chap:motivation}
+\chapter*{Úvod}\label{chap:motivation}
+\addcontentsline{toc}{chapter}{Úvod}
+
+Systémy posilňovaného učenia (RL) sa učia interakciou: agent koná v prostredí a upravuje svoju politiku podľa odmien, ktoré pozoruje. Prideľovanie kreditu (credit assignment) je určovanie príspevku jednotlivých akcií k získanej odmene. Ak odmena prichádza až na konci epizódy (terminálna odmena), príspevok každej akcie sa určuje ťažšie. To môže zvyšovať rozptyl odhadu gradientu a spomaľovať učenie, najmä na dlhých trajektóriách.
+
+Táto práca je motivovaná nedávnym smerom výskumu, ktorý chápe trajektóriu ako kooperatívnu hru: akcie hrajú úlohu spolupracujúcich hráčov a terminálna odmena je hodnotou veľkej koalície. Koalícia je podmnožina hráčov a veľká koalícia je množina všetkých hráčov. Metóda SCAR \cite{scar2025} ukázala, že rozdelenie terminálnej odmeny medzi tokeny vygenerovanej postupnosti pomocou Shapleyho hodnôt poskytuje častejší učiaci signál a urýchľuje doučovanie veľkých jazykových modelov posilňovaným učením z ľudskej spätnej väzby (RLHF). Výpočet Shapleyho hodnôt v SCAR však vyžaduje samostatný model odmeny naučený na ľudských preferenciách. Ten treba volať na vyhodnotenie mnohých zmenených postupností, teda kontrafaktuálnych variantov pôvodnej postupnosti.
+
+Posilňované učenie založené na modeli, a najmä rodina algoritmov Dreamer \cite{dreamer2020,dreamerv3}, ponúka doplnkovú príležitosť. Dreamer udržiava naučený latentný model dynamiky a naučený prediktor odmeny, ktoré sa trénujú spolu s politikou. Tieto komponenty sa dajú dopytovať offline, v latentnom priestore, a vyhodnocovať nimi kontrafaktuálne pokračovania trajektórie \emph{bez ďalšej interakcie so skutočným prostredím}. Takéto predpovede možno použiť na výpočet Shapleyho hodnôt. Presnosť získaných odhadov závisí od presnosti modelu sveta a počet jeho volaní od spôsobu výpočtu Shapleyho hodnôt.
+
+Cieľom práce je preskúmať použitie Shapleyho hodnôt na prideľovanie kreditu v algoritme Dreamer pri terminálnej odmene. Uvažujú sa dva hlavné spôsoby použitia Shapleyho hodnôt: rozdelenie terminálnej odmeny medzi akcie na učenie kritika a korekcia učiaceho signálu politiky podľa príspevku každej akcie ku konečnému výsledku, bez zmeny pôvodnej odmeny a spôsobu učenia kritika.
+
+Prvá kapitola uvádza teoretické základy a prehľad existujúcich prác. Druhá kapitola opisuje skúmané spôsoby výpočtu a použitia Shapleyho hodnôt. Podrobné porovnanie metód patrí do kapitoly experimentálneho vyhodnotenia.

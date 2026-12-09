@@ -1,0 +1,309 @@
+\chapter{Research}\label{chap:research}
+
+This chapter studies the use of Shapley values for credit assignment in tasks with a terminal reward. When an agent learns from such a reward, it knows the outcome of the whole episode, but not which actions led to it. To estimate the contribution of a single action, we propose to modify the sequence of actions and to predict with a world model the reward the agent would have received for the modified sequence. Shapley values take into account that the effect of changing one action depends on the other actions.
+
+Two main ways of using the resulting values are considered: distributing the terminal reward among the actions to train the critic, and correcting the training signal of the policy by the contribution of each action to the final outcome, without changing the original reward or the way the critic is trained. First, a task with binary decisions is considered, in which the alternative to each decision is uniquely defined. Then we study tasks in which actions change the state of the environment one after another.
+
+\section{Credit assignment in a logic puzzle}\label{sec:r-kk}
+
+In the Knights and Knaves puzzle~\cite{smullyan1978}, each character either always tells the truth (a knight) or always lies (a knave). The type of each character has to be determined from the characters' statements about themselves and the others. The generator keeps only puzzles with a unique solution. The agent receives the puzzle as a sequence of tokens and returns $N$ binary answers, where $N$ is the number of characters, 1 denotes a knight and 0 a knave. The environment gives the reward $R=1$ if all answers are correct and $R=0$ otherwise.
+
+\subsection{Policy model and reward prediction}\label{sec:r-kk-setup}
+
+The policy is a transformer encoder with four layers of width 64. In a single pass the network processes the whole puzzle and computes the probability that each character is a knight. All $N$ answers are then sampled independently from these probabilities. Although the probabilities take into account the whole puzzle and the logical links between the statements, the answers already sampled are not fed back into the policy. Therefore replacing one answer does not change the others. In this experiment an episode consists of one composite answer, not of a sequence of transitions between states. This setting allows the research to start without a model of the environment's dynamics: each binary decision has exactly one alternative.
+
+Modified answers are evaluated by a separate transformer with three layers of width 64. It receives the puzzle tokens together with the chosen answer: the embedding of the answer for each character is added to the embedding of the token of that character's name. After the sequence is processed, the outputs are averaged, and an output layer with a sigmoid predicts the probability $q_\psi(x,a)$ that the whole answer is correct, where $x$ is the puzzle, $a$ the answer and $\psi$ the parameters of the network. This network plays the role of the world model in a one-step task: it predicts only the reward. It is trained on the agent's answers and the actual rewards of the environment.
+
+\subsection{Replacing binary decisions and grouping them}\label{sec:r-kk-game}
+
+Let the original answer be $a=(a_1,\ldots,a_N)$. Including position $i$ in a coalition means replacing the answer $a_i$ by $1-a_i$, that is, a knight by a knave or vice versa. However, the reward judges the whole answer, and correcting a single error while others remain may not change the result. Therefore, besides single positions, groups of $s$ neighbouring positions of the answer are considered: for $s=2$ the first group contains the answers for the first and the second character, the second group those for the third and the fourth, and so on. The groups are formed in order, without analysing the logical links; the last group may be shorter. Let $p(i)$ denote the index of the group that contains answer $i$. For a coalition of groups $S$, the modified answer is
+\begin{equation}\label{eq:r-kk-modified}
+  a_i^S=\begin{cases}1-a_i,&p(i)\in S,\\a_i,&\text{otherwise.}\end{cases}
+\end{equation}
+
+The worth of a coalition is the change of the predicted reward: $v(S)=q_\psi(x,a^S)-q_\psi(x,a)$. The reward model is trained with binary cross-entropy (BCE), which for a target value $y\in[0,1]$ and a predicted probability $q$ equals $-y\log q-(1-y)\log(1-q)$:
+\begin{equation}\label{eq:r-kk-wm-loss}
+  \mathcal L_{\mathrm{wm}}=\mathbb E_{x,a,R}[\mathrm{BCE}(q_\psi(x,a),R)].
+\end{equation}
+
+The Shapley value of each group is approximated by averaging marginal contributions over random permutations. A positive value means that replacing the answers of the group increases the predicted reward on average. Hence the original answers have to be reinforced with the opposite sign: each answer $i$ is assigned the credit $c_i=-\hat\phi_{p(i)}$, without dividing by the size of the group. When the policy is trained, the log-probability of the chosen answer is multiplied by $c_i$; a positive credit increases the probability of the original answer, a negative one decreases it. The Shapley values are treated as constants when the gradient is computed. The reward of the environment is not changed.
+
+In Table~\ref{tab:r-kk-regimes}, $\langle\cdot\rangle_G$ denotes the mean over several answers to the same puzzle.
+
+\begin{table}[ht]
+  \centering
+  \small
+  \begin{tabularx}{\textwidth}{@{}l X l@{}}
+    \toprule
+    Method & Credit $c_i$ of decision $i$ & Information \\
+    \midrule
+    Terminal (terminal reward) & $R(x,a)-\langle R\rangle_G$ & reward \\
+    Manual reward shaping & $\mathbb{1}[a_i\text{ correct}]-\langle\mathbb{1}[a_i\text{ correct}]\rangle_G$ & correctness of decisions \\
+    Shapley & $-\hat\phi_{p(i)}$, $M$ orders, groups of size $s$ & world model \\
+    \midrule
+    Critic & $q_\psi(x,a)-\langle q_\psi\rangle_G$ & world model \\
+    One replacement & $q_\psi(x,a)-q_\psi(x,a\text{ with }a_i\text{ replaced by }1-a_i)$ & world model \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Credit in the three training regimes and the two control methods.}
+  \label{tab:r-kk-regimes}
+\end{table}
+The Critic variant uses the predicted reward without replacing any actions; it tests whether Shapley values give an advantage over the world model's prediction alone. Only the manual shaping variant receives information about the correctness of individual answers.
+
+Grouping improved learning in this task; however, with two characters and groups of two answers the game has a single player. Averaging over permutations is then meaningless: the Shapley value equals the difference between the predictions for the original and the fully inverted answer. To study how credit is distributed among several steps, we next use an agent that performs a sequence of operations instead of giving all answers at once.
+
+\section{Reward redistribution by removing actions}\label{sec:r-cells}
+
+\subsection{Agent with working memory}
+
+The next task is to compute the value of an arithmetic expression, for example $((2+3)\cdot4)-1$. The input expressions are built from the digits 0--9, addition, subtraction and multiplication; parentheses fix the order of operations. So that the agent can perform several intermediate computations, a working memory is added to the Dreamer-based architecture: its content is changed by the agent's actions and kept between steps.
+
+The memory consists of 16 cells. The first one contains the sequence of embeddings of the tokens of the input expression; the others are initially filled with zeros and hold eight vectors each. All vectors have dimension 64. Eight trainable neural modules (experts) read the whole memory through attention. At each step the actor chooses an expert and a target cell. The expert computes changes of the token embeddings of the memory, but the changes are applied only to the chosen cell. The agent can also finish the computation with the SUBMIT action: an output module reads the memory and gives the answer. Neither the experts nor the actor are told the correct intermediate operations.
+
+In this version of Dreamer, the RSSM is replaced by a deterministic transformer-based world model. An encoder of four blocks maps the content of the memory to 100 latent vectors, a transition model of six blocks predicts the change of the latent state after an expert is applied to the chosen cell, and a decoder of four blocks reconstructs the memory. The transition model and the reward prediction modules also receive the history of write operations. The actor and the critic are trained on trajectories built by the world model. The parameters of an expert are changed so that its write increases the critic's value of the resulting state; in the reward-redistribution variant described below, the predicted reward for this write is also taken into account.
+
+The answer is the last digit of the value of the expression, that is, the value modulo 10: for $((2+3)\cdot4)-1=19$ the correct answer is 9. The reward is 1 if the digit is correct and 0 otherwise. It is computed only when the answer is given, not for individual writes. The output module samples the digit from its distribution and is trained by policy gradient: four answers are sampled in the same memory state, and the gradient of the log-probability of each answer is multiplied by the difference between its reward and the mean reward of the four answers. The world model is trained to reconstruct the memory, to predict the transitions between latent states and, with a separate output module, to predict the probability that an answer given in the current state is correct. When the actor and the critic are trained on world-model trajectories with the terminal reward, individual writes are not rewarded, and the reward for SUBMIT is this prediction.
+
+\subsection{Coalitions and reward redistribution}
+
+Unlike the binary decisions in Knights and Knaves, the choice of an expert and a cell has many alternatives. Moreover, replacing a write changes the content of the memory on which the results of later operations depend. Here a different definition of the worth of a coalition is studied: instead of choosing an alternative action, the corresponding write is skipped, and all remaining actions are executed in their original order on the resulting memory.
+
+The players of the coalitional game are groups of five consecutive write operations (the last group may be shorter). For a coalition $S$, the world model starts from the initial state of the memory and executes only the actions of the groups in $S$, in their original order. A skipped write does not change the memory. The worth $v(S)$ is the predicted terminal reward after the remaining operations. The Shapley values of the groups are approximated with eight random permutations; the value of each group is split equally among its actions.
+
+A separate module that predicts the reward for a write operation is added to the world model. Its targets are the shares of the Shapley values computed above. When the actor and the critic are trained on world-model trajectories, the predictions of this module are used as intermediate rewards; the reward for SUBMIT is zero. The critic thus learns to predict the expected return computed from the redistributed rewards rather than from the original terminal reward. The sum of the computed credits equals $v(N)-v(\emptyset)$, where $N$ is the set of all groups. It does not necessarily equal the actual reward of the episode.
+
+In a single run, on expressions with two operations, the agent with the redistributed reward answered correctly in 52\% of cases against 24\% with the terminal reward (a random answer guesses the digit in 10\% of cases) and made 24 writes to the memory on average, whereas with the terminal reward it gave the answer immediately. On expressions with three or more operations there was no improvement. When a write is removed, a later expert may receive a memory that the world model rarely saw during training. Inaccurate evaluation of such trajectories makes the credit harder to compute. The next approach studies the dependencies between operations without building trajectories with skipped actions.
+
+\section{Information dependencies between actions}\label{sec:r-alternatives}
+
+To trace how intermediate results are used by later actions, the trainable experts are replaced by exact arithmetic operations. The agent receives the text of the expression, numeric cells with its operands and the history of the operations already performed. It chooses addition, subtraction or multiplication and two cells with the arguments. The result is put into a queue of four elements; when the queue is full, its oldest element is removed. A separate operation copies a result from the queue into a numeric cell, and the SUBMIT action selects the answer from the memory or the queue. In the first variant the encoder and the transition model are built from transformer blocks; in the second they are replaced by fully connected networks. The actor and the critic receive the latent vectors and information about which cells are occupied. The actor chooses in turn the type of operation, the arguments and, if needed, the destination.
+
+In such an environment it is possible to track which action created each value in the memory. For example, if the agent wrote a number into a cell at the first step and chose an operation on this cell at the third step, part of the credit of the third action can be passed to the first one. Which cells an action read is known from its arguments, but this is not enough to distribute the credit: the policy chooses the type of operation, the arguments and the destination from the whole observation, including the values in other cells, the queue and the history of operations. Therefore one has to estimate how much the choice of an action depended on each field of the observation and, through the history of writes, on the actions that changed these fields. Shapley values allow this influence to be measured without computing the rewards of modified trajectories.
+
+The players here are the latent vectors produced by the encoder from the observation. For each coalition, the vectors outside it are replaced by zero vectors, and the worth of the coalition is the log-probability of the action already chosen, computed from the remaining latent vectors with zeros at the excluded positions. The absolute Shapley values show which latent vectors influence this probability more strongly. The derivatives of the encoder outputs with respect to the input embeddings of the observation fields show which fields influenced these vectors. The influence estimates are normalised and attributed to earlier actions using the stored history of writes.
+
+With the first way of passing credit, part of the advantage estimate of the current action is passed to earlier actions in proportion to their computed influence. With the second way, the quantity being distributed is the terminal reward itself. In both cases the credit is passed from the last steps to the first ones, and the passed credit is subtracted from the current action, so its total is preserved. With the second way, the model is additionally trained to predict the sum of the redistributed rewards up to the current step (the potential $\Phi(s_t)$). When a trajectory is simulated, the difference of potentials $\Phi(s_{t+1})-\Phi(s_t)$ is added to the original reward; the initial potential and the potential after the end of the episode are set to zero. With undiscounted summation the added differences cancel out, so the total return of the episode does not change.
+
+The method measures the influence of earlier actions on the choice of later ones, not their contribution to reaching the goal. An incorrect intermediate result can also strongly influence the policy. Moreover, sets of latent vectors in which some vectors are replaced by zeros do not occur while the policy is trained. Therefore the probabilities computed from such sets may not reflect the actual dependence of the choice on the excluded vectors. No stable improvement was obtained, so in the following approaches the worth of a coalition is again defined through the terminal reward.
+
+\section{Exchanging actions between trajectories}
+
+Skipping an action defines the modified trajectory uniquely, but it changes the conditions under which the following operations are executed. Instead, alternative actions can be taken from another attempt to solve the same task. This idea is first studied in a simplified arithmetic environment in which all sequences are valid and have the same length.
+
+\subsection{Environment with a fixed number of operations}
+
+Unlike the agent with a freely modifiable working memory, here at each step two neighbouring elements of a list of numbers and one of three arithmetic operations are chosen. The chosen elements are replaced by the result, and the others keep their order. For example, for the list $(2,3,4)$ the first operation may replace the pair $(2,3)$ by its sum 5, which leaves the list $(5,4)$. The episode ends when a single number remains; it is compared with the correct value of the expression. The number of actions is given by the number of operations in the input expression.
+
+The policy is a fully connected network that produces, directly from the text of the expression, a separate distribution of actions for each step. The actions are sampled independently from these distributions, but the arithmetic operations themselves are executed one after another. The world model consists of an encoder of the task and the initial numbers, a recurrent network with gated recurrent units (GRU) that predicts the change of the state after each operation, and output modules that reconstruct the list of numbers and predict the terminal reward. Unlike in the previous environment, replacing the action at a given step by the action of another trajectory at the same step is always valid: the length of the list at that step is the same for both trajectories.
+
+\subsection{Estimating the contribution of replacements}
+
+For one expression, the actor independently generates two action sequences $A$ and $B$. To estimate the contribution of action $a_t$ of the first sequence relative to action $b_t$ of the second, we consider coalitions of positions at which the actions of $B$ are replaced by the actions of $A$. The world model predicts the terminal rewards of all such combinations. Let $\phi_t$ denote the Shapley value of the replacement at position $t$, and $\hat R_A$ and $\hat R_B$ the predicted rewards of the original sequences. The training signal for action $a_t$ is
+\begin{equation}
+  c_t^A=(R_A-R_B)- (\hat R_A-\hat R_B)+\phi_t,
+\end{equation}
+where $R_A$ and $R_B$ are the actual rewards. For $b_t$ the signal $-c_t^A$ is used. In this way the prediction errors for the original sequences are accounted for separately from the contribution of the replacement. If the actions at different positions are chosen independently, the expected gradient is preserved for a fixed world model; this conclusion does not automatically carry over to a policy that chooses the next action based on the result of the previous one.
+
+\subsection{Shape of the terminal reward}
+
+With a binary reward, all incorrect answers receive zero. If the world model also predicts zero reward for most modified trajectories, the Shapley values may give no useful signal. In the arithmetic environment described above we study whether it helps to distinguish incorrect answers by the size of the numerical error. Let $y$ be the correct answer, $\hat y$ the agent's answer and $d=|\hat y-y|$ the absolute error. The reward for an exact answer is $\mathbb{1}[d=0]$. The two other rewards are $-d^2/100$ and $-L(d)/10$, where $L(d)$ is the Huber function: $L(d)=d^2/2$ for $d\leq1$ and $L(d)=d-1/2$ otherwise.
+
+The world model predicts the binary digits of $d^2$ or $2L(d)$ with BCE. If $p_j$ is the predicted probability of a one in digit $j$, the expected value is $\sum_j2^jp_j$. Scaling it and changing its sign gives the predicted reward. In the variants with an additional reward for an exact answer, the probability that the answer is correct is predicted as well. In the variant without Shapley values, the training signal is the difference between the actual terminal rewards of the two sequences.
+
+Minimising the numerical error is not the same as maximising the probability of a correct answer: a policy that is always off by one can obtain a higher expected reward than a policy that is usually correct but occasionally makes a large error. In the configurations tested, both non-binary rewards lowered the share of correct answers. Adding a reward for an exact match did not remove the problem. Therefore the following approaches use the binary reward.
+
+\subsection{Sharing experience between policies}
+
+In the arithmetic environment described above, four actors with independent parameters and a shared world model are used instead of one. Each of them generates its own sequence of operations for the same expression. This gives several alternative actions that can be compared with each other. Of their trajectories, the one with the highest actual reward is selected. For each actor with a lower reward a coalitional game is built: including a position in a coalition means replacing the actor's action by the winner's action at the same step. The world model predicts the reward of each resulting sequence.
+
+The Shapley values are used in an additional loss of the actor. A positive value increases the probability of the winner's action, a negative one the probability of the actor's own action. To correct the mismatch between the sum of the Shapley values and the actual difference of rewards, the mismatch is distributed equally among the positions where the actions differ. The resulting credit is mixed with a uniform distribution of the reward difference among these positions. To preserve diversity, coinciding actions are additionally penalised, but only between unsuccessful trajectories.
+
+Adopting the winner's actions sped up learning compared with independent actors, both with Shapley weights and with a uniform distribution of the reward difference; an additional benefit of the Shapley values was not consistently confirmed. In an additional variant, the Shapley values were used to choose the actions of a new sequence, which was then checked in the environment. In a short preliminary experiment with a trained world model (a single run), this variant showed no advantage over an additional independent attempt of the policy. Therefore the following approaches apply Shapley values to the training signal of actions that have already been chosen, without executing new combinations in the environment.
+
+\section{Credit assignment in a sequential Dreamer policy with an RSSM}\label{sec:r-rssm}
+
+In the previous arithmetic environment the policy chose all actions at once. To test Shapley values in Dreamer, where the choice of the next action depends on the state after the previous one, we study a recurrent world model and a sequential policy. To isolate the credit assignment problem, the task contains no trainable experts and no complex text processing.
+
+\subsection{A task with dependent actions: Modsum}\label{sec:r-modsum}
+
+To study the effect of the distance between interdependent actions, we use the synthetic task Modsum (a sum modulo three). The agent receives a target vector $g\in\{0,1,2\}^{K}$ and chooses $H$ actions $a_t\in\{0,1,2\}$ one after another, where $H$ is even. At the end of the episode, the sums of actions chosen $H/2$ steps apart are checked:
+\begin{equation}\label{eq:r-modsum}
+  (a_i+a_{i+H/2})\bmod 3=g_i,\qquad i=1,\ldots,K,
+  \qquad K=\min(H/2-1,4).
+\end{equation}
+The reward is 1 if all $K$ conditions hold and 0 otherwise. For example, for the target value $g_i=2$ the pairs of actions $(0,2)$, $(1,1)$ and $(2,0)$ satisfy the condition. Changing one action of a pair can break the condition, and changing both can satisfy it again. The observation contains the target vector (with values scaled to $[-1,1]$) and the actions chosen so far, encoded as $(a_t+1)/3$; positions not yet chosen are zero. For example, for $H=8$ the pairs $(a_1,a_5)$, $(a_2,a_6)$ and $(a_3,a_7)$ are checked, while $a_4$ and $a_8$ do not affect the reward. The probability of success with uniformly random actions is $3^{-K}$. Limiting the number of conditions to four makes it possible to increase the distance between linked actions without lowering this probability once $K=4$ is reached.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.90\textwidth]{research/modsum_dependencies.png}
+  \caption{The three Modsum constraints for the horizon $H=8$. Actions $a_4$ and $a_8$ do not take part in any constraint.}
+  \label{fig:r-modsum-dependencies}
+\end{figure}
+
+\subsection{Model for sequential action selection}
+
+Modsum is solved with a simplified Dreamer with an RSSM (the recurrent state-space model described in the background chapter). At each step the actor receives the state built from the current observation and the step index, and chooses one of three actions. Unlike in the previous arithmetic environment, the distribution of actions at the next step depends on the actions already executed. The state $s_t=(h_t,z_t)$ consists of the deterministic state $h_t$ of a GRU recurrent network and categorical random variables $z_t$. The encoder, the decoder, the modules that predict the distributions and the reward, the actor and the critic are built from fully connected layers. The GRU updates $h_t$ from the previous state, the chosen action and the step index. The prior distribution of $z_t$ is computed from $h_t$, the posterior from $h_t$ and the encoded observation. The actor and the critic receive $s_t$ and the step index. The reward module predicts the probability of success by applying a sigmoid to its output.
+
+The world model is trained on stored real episodes. The loss consists of the mean squared error of reconstructing the observations, the binary cross-entropy between the predicted and the actual terminal reward, and two Kullback--Leibler divergence terms between the posterior and the prior. In the first term the posterior is fixed when the gradient is computed (weight $0.5$), in the second the prior is fixed (weight $0.1$). Both divergences are bounded from below by $0.25$. When the RSSM is trained, the categories are sampled from the posterior, and in the backward pass the gradient flows through their probabilities. When steps are simulated without new observations, the categories can either be sampled from the prior or be replaced by the category probabilities themselves. In the second case the predicted reward for a given initial latent state and action sequence is reproducible. Which option is used is stated in the description of each method.
+
+\subsection{Reducing the variance of the gradient}
+
+Two ways of changing the training signal of the policy are studied on this Dreamer model. The first is meant to reduce the spread of the gradient estimate without changing its expected value. In the policy gradient method, randomly chosen actions and the resulting rewards give different gradient estimates even for fixed network parameters. To reduce this spread (the variance), we study using the world model's predictions as a control variate. A part computed from the prediction is subtracted from the original gradient estimate, and the expected value of the subtracted part is added back. Under the condition given below, the expected value of the gradient is preserved.
+
+Let $f(s,a)$ be a numerical score of an action computed from the world model's predictions, $b(s)$ a baseline that does not depend on the chosen action, $\mathcal A$ the set of admissible actions and $\theta$ the parameters of the policy. First the score is centred with respect to the current policy:
+\begin{equation}\label{eq:r-cv-center}
+  \bar f(s,a)=f(s,a)-\sum_{a'\in\mathcal A}\pi_\theta(a'\mid s)f(s,a').
+\end{equation}
+With a terminal reward $R$, the contribution of step $t$ to the gradient estimate is
+\begin{equation}\label{eq:r-cv}
+  \nabla_\theta\log\pi_\theta(a_t\mid s_t)\big(R-b(s_t)-w_t\bar f(s_t,a_t)\big)
+  +w_t\sum_{a\in\mathcal A}\nabla_\theta\pi_\theta(a\mid s_t)\bar f(s_t,a),
+\end{equation}
+where $w_t\ge0$ is the correction coefficient for step $t$. If $a_t$ is sampled from $\pi_\theta(\cdot\mid s_t)$, and the values $\bar f$ and $w_t$ are obtained independently of this choice and treated as constants when the gradient is computed, the expected values of the subtracted and the added parts are equal: $\pi(a\mid s)\nabla\log\pi(a\mid s)=\nabla\pi(a\mid s)$. Thus a prediction error can increase the variance, but does not by itself change the expected value of the original estimate. This does not remove gradient errors if the trajectory itself and its reward come from an inaccurate world model.
+
+The actor is trained on real trajectories and on trajectories built by the world model from the initial observations of real episodes; when the imagined trajectories are built, the RSSM categories are sampled. The coefficient $w_t$ determines which share of the correction is subtracted. It is fitted on previous updates, separately for real and imagined trajectories. For this, the original gradient estimate and the correction are treated as gradients with respect to the actor's outputs before the softmax (the logits): $w_t$ is the ratio of the mean product of these two quantities to the mean square of the correction. This value minimises the variance of their difference. The means are smoothed exponentially, and the coefficient is restricted to the interval $[0,1.5]$.
+
+Three scores computed with the RSSM are used as $f(s,a)$. For each state before an action, two sequences are built: the first starts with action 0, the second with action $a$; the remaining actions are sampled independently by the current policy in the world model, and the category probabilities are used instead of sampling the categories. All variants estimate a difference of predicted terminal rewards. The first variant estimates the difference $Q(s,a)-Q(s,0)$, where $Q$ is the expected terminal reward when the given action is chosen and the current policy is followed afterwards. To estimate it, the predictions for two independently generated pairs of continuations are averaged. For the Shapley estimate, a common sequence of subsequent actions is assembled from the two continuations obtained: a probability $p$ is drawn uniformly from $[0,1]$, and at each subsequent position the action is taken from the first continuation with probability $p$ and from the second with probability $1-p$. After the first action, both compared trajectories use this common continuation. The players of the coalitional game here are the positions of the actions from the current step to the end of the episode; the Shapley value of the current position is the change of the reward when action 0 is replaced by $a$, averaged over subsets of the subsequent positions. Drawing the common probability $p$ uniformly makes every subset size equally likely. In the Banzhaf variant the probability of including each position is fixed at $1/2$, so that all subsets are equally likely.
+
+In the experiments, the Shapley variant gave no statistically significant advantage either over the $Q$ estimate or over training without the correction. On Modsum with $H=6$ after 600 updates (fully connected layers of width 48, 20 runs with different seeds of the random number generator), the share of solved tasks was 0.34 with the Shapley correction, 0.36 with $Q$, 0.33 with Banzhaf and 0.33 without the correction. The difference between Shapley and training without the correction is 0.006 and not statistically significant ($p=0.73$; the test is described in Section~\ref{sec:r-pair-prelim}). The fitted coefficient remained small (about 0.4 on average), and the correction reduced the variance of the gradient estimate with respect to the logits on real trajectories by at most 6\%. Therefore a more direct approach is studied next: correcting the advantage estimate of each action already chosen with a Shapley value computed for a whole pair of trajectories.
+
+\section{Credit assignment over two trajectories in Dreamer}\label{sec:r-pair}
+
+Unlike in the sharing of experience between several actors, here both trajectories are generated by one policy. Their combinations are not executed in the environment and do not become examples for imitation: the world model is needed only to estimate the contribution of actions already chosen. This method changes the training signal of the actor directly, without computing the expected value of the correction over all admissible actions as in the previous approach. The critic is trained to predict the original terminal reward.
+
+\subsection{Coalitions over a pair of trajectories}
+
+One actor solves the same task twice. In each attempt it chooses actions from the current state; the random choice of actions in one attempt is independent of the random choice in the other. This gives two trajectories of the same length $H$: $A=(a_1,\ldots,a_H)$ with the terminal reward $R_A$ and $B=(b_1,\ldots,b_H)$ with the reward $R_B$. Neither of them has to be successful.
+
+The players are the step indices $N=\{1,\ldots,H\}$. Including step $t$ in a coalition $S$ means replacing action $b_t$ of the second trajectory by action $a_t$ of the first:
+\begin{equation}\label{eq:r-hybrid}
+  c_t(S)=\begin{cases}
+    a_t, & t\in S,\\
+    b_t, & t\notin S.
+  \end{cases}
+\end{equation}
+The resulting sequence $C(S)=(c_1(S),\ldots,c_H(S))$ is called a hybrid. The order of replacements only determines which positions belong to the coalition; when the actions are simulated, their step indices do not change. If $a_t=b_t$, including position $t$ does not change the sequence, and its Shapley value is zero.
+
+\paragraph{Worth of a coalition.}
+Let $F_\psi(s_0^A,C)$ denote the predicted terminal reward that the world model with parameters $\psi$ obtains by executing the sequence $C$ from the initial latent state $s_0^A$ of the first trajectory, using the category probabilities instead of sampling the categories. If the sequence coincides with one of the original sequences, its known reward is used. The worth of a coalition is defined as
+\begin{equation}\label{eq:r-worth}
+  v(S)=\begin{cases}
+    R_B, & C(S)=B,\\
+    R_A, & C(S)=A,\\
+    F_\psi(s_0^A,C(S)), & \text{otherwise.}
+  \end{cases}
+\end{equation}
+For trajectories executed in the environment, $R_A$ and $R_B$ come from the environment. For trajectories built by the world model, they are its predictions. In the second case both trajectories start from the same latent state, and in the subsequent transitions the category probabilities are used instead of sampling the categories. Therefore identical actions give identical predictions.
+
+For each random permutation of the step indices, we start from sequence $B$ and replace its actions by the actions of $A$ in the order given by the permutation. The difference of the rewards before and after a replacement is the contribution of that replacement. Averaging the contribution over $M$ permutations gives the approximate Shapley value $\hat\phi_t$ (Equation~\eqref{eq:shapley-mc}). One permutation requires evaluating $H-1$ intermediate sequences of length $H$, so the implementation performs $MH(H-1)$ world-model transitions per pair.
+
+Since the end values of every order are $R_B$ and $R_A$, the contributions of all replacements sum to their difference:
+\begin{equation}\label{eq:r-eff}
+  \sum_{t=1}^H\hat\phi_t=R_A-R_B.
+\end{equation}
+This equality holds even if the predicted intermediate rewards are inaccurate. Model errors can change the credit of an individual action, but not its sum over the trajectory.
+
+\paragraph{Example.}
+Let $H=3$, $R_A=1$ and $R_B=0$. Table~\ref{tab:r-example} gives illustrative predicted rewards for two orders of replacements; $\Delta_t$ is the change of the reward when position $t$ is replaced. Figure~\ref{fig:r-pair-permutation} shows the first order.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.90\textwidth]{research/pair_permutation.png}
+  \caption{Successive replacement of the actions of $B$ by the actions of $A$ for one permutation. The intermediate rewards are illustrative.}
+  \label{fig:r-pair-permutation}
+\end{figure}
+
+\begin{table}[ht]
+  \centering
+  \small
+  \begin{tabular}{@{}llccc@{}}
+    \toprule
+    Order & Worths of the coalitions & $\Delta_1$ & $\Delta_2$ & $\Delta_3$ \\
+    \midrule
+    $(1,2,3)$ & $0\to0.2\to0.9\to1$ & 0.2 & 0.7 & 0.1 \\
+    $(3,1,2)$ & $0\to0.4\to0.5\to1$ & 0.1 & 0.5 & 0.4 \\
+    \midrule
+    Mean & & 0.15 & 0.60 & 0.25 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Illustrative estimate of Shapley values from two permutations. The end values are the rewards of the original trajectories.}
+  \label{tab:r-example}
+\end{table}
+
+In the example, the replacement of the second action has the largest mean contribution. Even if both original trajectories have the same reward, their combinations can have other rewards. Therefore individual Shapley values can differ from zero even when their sum is zero.
+
+\subsection{Using Shapley values to train the actor}
+
+When the actor is trained on the terminal reward in the actor--critic variant used here, the training signal of action $a_t$ is $R_A-V(s_t^A)$, where $V(s_t^A)$ is the return predicted by the critic from the state before the action. A positive difference increases the probability of the chosen action when the actor is trained, a negative one decreases it. To take into account the contribution of a particular action to the result, the mean contribution per step $(R_A-R_B)/H$ is subtracted from its Shapley value, and the difference is multiplied by the length of the trajectory:
+\begin{equation}\label{eq:r-delta}
+  d_t=H\hat\phi_t-(R_A-R_B).
+\end{equation}
+The correction $d_t$ with the coefficient $\alpha$ is added to the ordinary training signal of the first trajectory and subtracted from that of the second:
+\begin{align}
+  \tilde A_t^A &= R_A-V(s_t^A)+\alpha d_t,\label{eq:r-adv-a}\\
+  \tilde A_t^B &= R_B-V(s_t^B)-\alpha d_t.\label{eq:r-adv-b}
+\end{align}
+The coefficient $\alpha=0.5$ sets the strength of the correction. If the contribution of replacing $b_t$ by $a_t$ is larger than the mean contribution, the advantage estimate of $a_t$ increases and that of $b_t$ decreases. For example, for the second action of Table~\ref{tab:r-example} we get $d_2=3\cdot0.60-1=0.8$. With $\alpha=0.5$, $0.4$ is added to the ordinary advantage estimate of $a_2$, and $0.4$ is subtracted from the estimate for $b_2$. If the difference of rewards is spread uniformly over all steps, $\hat\phi_t=(R_A-R_B)/H$, all corrections are zero. It follows from~\eqref{eq:r-eff} that $\sum_t d_t=0$. The formula of the environment's reward and the rule for computing the critic's targets do not change. However, a zero sum of the corrections does not mean that the original policy gradient is preserved: each term is multiplied by the derivative of the log-probability of its own action.
+
+\subsection{Training on real and simulated trajectories}
+
+After an initial collection of experience, at each iteration the actor executes pairs of trajectories in the environment. For some of these tasks, pairs of trajectories are additionally built in the world model from the initial observations. For each pair, the Shapley values and the corrections~\eqref{eq:r-adv-a}--\eqref{eq:r-adv-b} are computed separately; the actor minimises the negative mean of the log-probabilities of the chosen actions multiplied by the corrected advantage estimates. The loss also contains a term that rewards a higher entropy of the action distribution, that is, discourages settling on one choice too early. The latent states and the advantage estimates are treated as constants in the actor update.
+
+At all steps of a real trajectory, the critic is trained to predict its actual terminal reward, and at all steps of an imagined one, the terminal reward predicted by the world model. Binary cross-entropy is used. The losses on real and imagined trajectories have equal weights. Real episodes are added to a buffer from which the data for a separate update of the world model are drawn. Unlike in DreamerV3, the actor is also trained on real trajectories; the terminal reward is used instead of $\lambda$-returns, and the episode length is fixed.
+
+\subsection{Control methods}
+
+To test whether it is specifically the Shapley averaging that helps, it is compared with simpler ways of distributing the credit. All pairwise variants use the same architecture and Equations~\eqref{eq:r-adv-a}--\eqref{eq:r-adv-b}; they differ only in how $\hat\phi_t$ is obtained (Table~\ref{tab:r-controls}).
+
+\begin{table}[ht]
+  \centering
+  \small
+  \begin{tabularx}{\textwidth}{@{}lX@{}}
+    \toprule
+    Method & Computation of the credit \\
+    \midrule
+    Uniform & $(R_A-R_B)/H$ for every position. The ordinary actor--critic method on paired data. \\
+    Changed uniform & $(R_A-R_B)/D$ for the positions where $a_t\neq b_t$ ($D$ is their number); the other positions get zero. If $D=0$, the credit is zero. \\
+    Fixed order & Mean of the marginal contributions in the forward and in the reverse order of the time positions. With $M=4$ each order is computed twice. \\
+    Shapley & Mean of the marginal contributions over $M$ independent random permutations. \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Control methods for pairwise credit assignment.}
+  \label{tab:r-controls}
+\end{table}
+
+The Uniform method and the distribution over the differing actions only (Changed uniform) do not require predicting the rewards of hybrid trajectories. The Fixed order method, like Shapley, evaluates combinations of actions with the world model, but uses only two given orders of replacements. The additional variant Terminal uses the ordinary actor--critic method without generating pairs.
+
+\subsection{Preliminary comparison on Modsum}\label{sec:r-pair-prelim}
+
+The pairwise method and the control methods were compared on Modsum with $H=8$, where the success probability of a random policy is $1/27$. A small model was used: fully connected layers of width 48 and a latent part of the state consisting of four categorical variables with four values each. At each update the actor executed 32 pairs of trajectories in the environment and built another 16 pairs in the world model; training lasted 3000 updates. Accuracy is the share of tasks solved by the policy when it chooses the most probable actions; during training it was measured every 250 updates on 768 tasks, and the final accuracy was measured after training on 2048 tasks. The mean accuracy during training is the mean of these intermediate measurements. Each method was run with several seeds of the random number generator. With the same seed, the methods start from the same network parameters and receive the same first tasks, so the methods were compared by the differences of their results in each run, and significance was assessed with a permutation test that flips the signs of these differences.
+
+Within 3000 updates, Shapley and the fixed order reached a final accuracy of at least 95\% in 9 runs out of 10, whereas uniform credit, the distribution over the differing actions and the ordinary actor--critic method without pairs did so in none (Figure~\ref{fig:r-h8-controls}). In mean accuracy during training, both methods that evaluate hybrid sequences with the world model outperformed each of the other three ($p=0.002$, the smallest possible value with 10 runs).
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.85\textwidth]{research/modsum_h8_exp47.png}
+  \caption{Accuracy on Modsum with $H=8$, mean over 10 runs. ``Terminal'' is the ordinary actor--critic method without pairs of trajectories.}
+  \label{fig:r-h8-controls}
+\end{figure}
+
+The difference between Shapley and the fixed order in these runs is not significant. With $M=4$ the two methods perform the same number of actions in the environment and the same number of world-model transitions: the fixed order also computes four orders of replacements, repeating the forward and the reverse order twice. They differ only in the choice of the orders. With $M=16$, four times as many world-model transitions are needed to compute the credit. To test whether averaging over random permutations brings anything, these two methods and Shapley with $M=16$ were compared on 30 further runs with other seeds (Figure~\ref{fig:r-h8-orders}). The mean accuracy during training was 0.33 for the fixed order, 0.40 for Shapley with $M=4$ and 0.45 for Shapley with $M=16$, and the final accuracy was 0.69, 0.80 and 0.84 respectively. For the same number of updates, the mean accuracy during training is higher for Shapley with $M=4$ than for the fixed order ($p=0.006$), and higher still for Shapley with $M=16$ ($p<0.0001$); going from $M=4$ to $M=16$ also increased it ($p=0.03$). This refers to the number of updates, not to the time spent: with $M=16$, each update involves four times as many world-model transitions.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.85\textwidth]{research/modsum_h8_exp49.png}
+  \caption{Accuracy on Modsum with $H=8$, mean over 30 runs: the fixed order and Shapley with $M=4$ and $M=16$.}
+  \label{fig:r-h8-orders}
+\end{figure}
+
+This observation was obtained on one task and for one model size. With a larger model no difference between Shapley and the fixed order was observed; a detailed comparison is given in the experimental chapter.
+
+\section{Working memory with a symbolic expert}\label{sec:r-sat}
+
+After the pairwise method had been studied on Modsum, its applicability to an agent with a working memory and a ready-made computational module was tested. Instead of arithmetic operations, the agent is given an expert for the Boolean satisfiability problem (SAT): deciding whether there is an assignment of the variables that makes a formula true. The input observation contains a textual instruction saying which formulas have to be built or solved and where the result has to be written. The cells contain formulas in conjunctive normal form (conjunctions of disjunctions of variables and their negations) or results of queries. The actor chooses an operation and the indices of the source and target cells. The AND operation creates the conjunction of the formulas of two cells, and SOLVE passes the formula of the chosen cell to an exact SAT solver. The solver enumerates the assignments of the variables and returns the first satisfying assignment in a fixed order, or reports that no such assignment exists. The result is written into the cell chosen by the actor, which may be the source cell. So that the result of solving a different formula is not counted as correct, not only the assignment but also the formula passed to the solver is checked. The reward is given at the end of the episode.
+
+Instead of the RSSM, a deterministic world model is used: a fully connected encoder maps the observation to a latent vector, a transition model predicts the change of the vector from the action and the step index, a decoder reconstructs the observation, and a separate output module predicts the terminal reward. The actor chooses the operation and the cell addresses, and the critic evaluates the state. The actor is trained with the same pairwise correction~\eqref{eq:r-adv-a}--\eqref{eq:r-adv-b}. First the agent learns to choose a ready formula, then to build a conjunction and pass it to the solver. The difficulty is raised up to several queries in one episode. Besides reinforcement learning, the actor replays its own successful action sequences stored in a buffer; no reference programs are used. All methods learned to build and solve one query: the share of correct answers reached 100\%. On tasks with two composite queries it was 15.9\% for training without the pairwise correction (Terminal), 29.5\% for distributing the credit over the differing actions only (Changed uniform) and 22.5\% with Shapley. Each method was run once, so these differences cannot be considered reliable.
+
+\section{Conclusions of the research}\label{sec:r-summary}
+
+The pairwise credit assignment method in Dreamer with an RSSM was chosen for further study. It uses alternative actions from a second trajectory of the same policy and changes the advantage estimate without changing the rule for computing the critic's targets. The main preliminary result was obtained on Modsum with $H=8$ and a small model: with the same number of actions in the environment and of world-model transitions, averaging the contributions over four random permutations gave a statistically significant advantage in mean accuracy during training over two fixed orders of replacements ($p=0.006$, 30 runs). The experimental chapter compares the method with ordinary training, uniform credit distribution and fixed orders of replacements, and also evaluates the additional world-model computation. The final configuration of the agent has not been determined yet.

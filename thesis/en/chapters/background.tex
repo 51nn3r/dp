@@ -1,1 +1,266 @@
 \chapter{Background}\label{chap:background}
+
+This chapter introduces the concepts the thesis builds on. Section~\ref{sec:bg-terminal} states the problem:
+reinforcement learning when the only feedback is a single reward at the end of an episode.
+Section~\ref{sec:bg-classic} reviews the classical answers to the resulting credit assignment problem.
+Section~\ref{sec:bg-shapley} introduces Shapley values and the sampling estimators that make them usable.
+Sections~\ref{sec:bg-scar} and~\ref{sec:bg-cscredit} describe the two closest works: Shapley credit for the
+fine-tuning of language models and counterfactual Shapley credit for general reinforcement learning.
+Section~\ref{sec:bg-dreamer} describes world models and the Dreamer family, whose learned model supplies the
+counterfactual evaluations in this thesis. Section~\ref{sec:bg-gap} states the gap the thesis addresses.
+
+\section{Reinforcement learning with a terminal reward}\label{sec:bg-terminal}
+
+\paragraph{Markov decision processes.}
+An agent interacts with an environment modelled as a Markov decision process (MDP)
+$(\mathcal{S}, \mathcal{A}, P, r, \gamma)$~\cite{sutton2018}. In state $s_t \in \mathcal{S}$ it chooses an action
+$a_t \in \mathcal{A}$ from its policy $\pi_\theta(a_t \mid s_t)$; the environment moves to
+$s_{t+1} \sim P(\cdot \mid s_t, a_t)$ and returns a reward $r_t = r(s_t, a_t)$. In an episodic task the interaction
+ends after $T$ steps and produces a trajectory $\tau = (s_0, a_0, s_1, a_1, \dots, s_T)$ with the return
+$R(\tau) = \sum_{t=0}^{T-1} \gamma^t r_t$. The goal is a policy that maximises the expected return
+$J(\theta) = \mathbb{E}_{\tau \sim \pi_\theta}[R(\tau)]$. When the agent observes only part of the state, the process
+is partially observable (POMDP) and the policy conditions on the history of observations; nothing in this chapter
+depends on the distinction.
+
+\paragraph{Terminal rewards.}
+This thesis studies tasks in which $r_t = 0$ at every step but the last, and the last reward is a single number that
+judges the whole episode: whether a puzzle was solved, whether a program returned the right value, whether a generated
+text was preferred. Such rewards are common exactly where intermediate feedback would be the most expensive to
+design: in reasoning tasks verified by a checker, in tool use, and in the fine-tuning of language models from human
+preferences~\cite{christiano2017,ouyang2022}. They are also the hardest case for learning. The reward says
+\emph{whether} the episode succeeded but not \emph{which} of its decisions were responsible. Finding out which
+decisions were responsible is the credit assignment problem.
+
+\paragraph{Policy gradients.}
+The policy-gradient theorem in its REINFORCE form~\cite{williams1992} gives an unbiased estimate of $\nabla_\theta J$
+from sampled episodes:
+\begin{equation}\label{eq:reinforce}
+  \nabla_\theta J(\theta)
+  = \mathbb{E}_{\tau \sim \pi_\theta}\Big[\sum_{t=0}^{T-1} \nabla_\theta \log \pi_\theta(a_t \mid s_t)\,
+    \big(R(\tau) - b(s_t)\big)\Big],
+\end{equation}
+where $b(s_t)$ is a baseline that does not depend on the chosen action $a_t$. It is subtracted from the return to reduce the variance of the gradient estimate without changing its expected value. In the explanation of the methods below, the case $\gamma=1$ is used: in a task with a terminal reward, the return $R(\tau)$ equals the last reward. If the baseline does not change between steps, the same value $R(\tau)-b$ is used to train on all actions of the episode. Even an action that does not affect the result can receive a nonzero training signal. On average its contribution to the gradient is zero, but it can increase the variance of the estimate.
+
+\paragraph{Baselines.}
+In the actor--critic method, the actor chooses actions according to the policy, and the critic is trained to predict the expected return $V(s_t)$~\cite{sutton2018}. With $\gamma=1$ and a terminal reward, the difference $R(\tau)-V(s_t)$ serves as an estimate of the advantage of the chosen action: a positive value increases the probability of this action when the policy is trained, a negative one decreases it. Unlike a constant baseline, $V(s_t)$ can differ between steps of one trajectory.
+Proximal policy optimisation (PPO)~\cite{ppo2017} combines such a critic with
+generalised advantage estimation and a clipped update, and is the standard optimiser of RLHF~\cite{ouyang2022}. For
+language models a simpler choice has become common: sample a group of $G$ answers to the same prompt and use the mean
+reward of the group as the baseline for each of them. Group relative policy optimisation (GRPO)~\cite{grpo2024} uses
+this group baseline, normalised by the standard deviation of the group, and needs no learned critic. When the mean reward of the group is subtracted, all decisions of one answer receive the same training signal. This approach is used in the first experiments with logic puzzles. In the Dreamer prototypes the baseline is predicted by the critic.
+
+\section{Classical approaches to credit assignment}\label{sec:bg-classic}
+
+\paragraph{Temporal-difference learning.}
+Temporal-difference methods learn a value function by bootstrapping each estimate on the next one, and eligibility
+traces spread a reward back over the steps that preceded it~\cite{sutton2018}. They solve credit assignment over time
+when rewards are frequent. With a single reward at the end, the signal has to travel back through every step of the
+learned value; it travels slowly and accumulates the errors of the value function on the way.
+
+\paragraph{Reward shaping.}
+A designer can add intermediate rewards that tell the agent how well it is doing. Ng et al.~\cite{ng1999} showed that
+shaping rewards of the form $F(s, s') = \gamma \Phi(s') - \Phi(s)$, for any potential function $\Phi$ over states,
+leave the optimal policy unchanged, and that other forms of shaping in general do not: an agent may learn to collect
+the shaping reward instead of solving the task. In an episodic task, where the summation of rewards stops in a terminal state, it suffices to set the potential of all terminal states to zero: the sum of the added discounted rewards then depends only on the initial state and not on the agent's actions. Shaping also requires knowledge of the task that the designer may not
+have; for a reasoning puzzle a good potential is about as hard to write as the solution. The \emph{manual shaping}
+regime of this thesis rewards each decision for being correct on its own. This variant uses information about the correctness of individual decisions, which the studied Shapley methods do not receive. It is not based on a difference of potentials.
+
+\paragraph{Return decomposition.}
+RUDDER~\cite{rudder2019} learns a model $g$ that predicts the return of an episode from its sequence of states and
+actions, and redistributes the return over the steps: step $t$ receives the difference
+$g(s_{0:t}, a_{0:t}) - g(s_{0:t-1}, a_{0:t-1})$ of two consecutive predictions (or the result of a contribution
+analysis of the same model). With $\gamma=1$, the sum of the differences of consecutive predictions equals the difference between the last and the initial prediction. For the sum of the redistributed rewards to equal the actual return of the episode, the initial prediction and the error of the last prediction must also be taken into account. In this way the reward can be moved to the steps at which the outcome of the episode becomes predictable. RUDDER is the closest
+classical relative of this thesis: it also turns a learned predictor of the final outcome into per-step credit. The
+two differ in how the outcome is decomposed. RUDDER uses one order -- the order of time -- and asks what each step
+adds to everything before it. The Shapley value, introduced in Section~\ref{sec:bg-shapley}, averages over all orders,
+so that two decisions that matter only together share the credit symmetrically.
+
+\paragraph{Hindsight credit assignment.}
+Hindsight credit assignment (HCA)~\cite{hca2019} asks how much more likely an action becomes once the outcome is known.
+It learns a hindsight distribution $h(a \mid s, \text{outcome})$ and weights each action by the ratio
+\[
+  \frac{h(a_t \mid s_t, \text{outcome})}{\pi(a_t \mid s_t)};
+\]
+If knowing the outcome does not change the probability of an action, the ratio equals one. In that case the information about the outcome does not single out this action among the others. Learning the conditional distribution of actions becomes difficult when successful episodes are rare.
+
+\paragraph{Dense rewards for language models.}
+In reinforcement learning of language models the episode is a generated text and the reward judges the whole of it.
+Process reward models score every step of a reasoning chain. They are trained on step-level labels given by
+people~\cite{lightman2023} or estimated by Monte Carlo rollouts from each step. They provide dense rewards, but they
+need step labels or many additional rollouts, and each is specific to the kind of task it was trained on.
+
+\section{Shapley values}\label{sec:bg-shapley}
+
+\paragraph{Cooperative games.}
+A cooperative game consists of a set of players $N = \{1, \dots, P\}$ and a value function
+$v : 2^N \to \mathbb{R}$ that assigns to every coalition $S \subseteq N$ the worth it achieves when its members
+cooperate, with $v(\emptyset) = 0$. The theory asks how to divide the worth $v(N)$ of the grand coalition among the
+players.
+
+\paragraph{The Shapley value.}
+Shapley~\cite{shapley1953} showed that exactly one division satisfies four axioms:
+\begin{itemize}
+  \item \emph{efficiency}: the shares add up to the total, $\sum_{i \in N} \phi_i(v) = v(N)$;
+  \item \emph{symmetry}: two players that contribute equally to every coalition receive equal shares;
+  \item \emph{null player}: a player that adds nothing to any coalition receives zero;
+  \item \emph{additivity}: the shares in the sum of two games are the sums of the shares,
+        $\phi_i(v + w) = \phi_i(v) + \phi_i(w)$.
+\end{itemize}
+The unique solution is the Shapley value
+\begin{equation}\label{eq:shapley}
+  \phi_i(v) = \sum_{S \subseteq N \setminus \{i\}} \frac{|S|!\,(P - |S| - 1)!}{P!}\,
+  \big(v(S \cup \{i\}) - v(S)\big).
+\end{equation}
+Equivalently, let the players join the coalition one by one in a random order $\sigma$, drawn uniformly from all $P!$
+orders, and let $\mathrm{Pre}_i^\sigma$ denote the set of players that join before $i$. Then
+\begin{equation}\label{eq:shapley-perm}
+  \phi_i(v) = \mathbb{E}_{\sigma}\big[v(\mathrm{Pre}_i^\sigma \cup \{i\}) - v(\mathrm{Pre}_i^\sigma)\big]:
+\end{equation}
+the Shapley value of a player is its marginal contribution averaged over all orders in which the grand coalition can
+form.
+
+
+If the worth of the empty coalition is not zero, $v(\emptyset)$ can be subtracted from the worth of every coalition. The Shapley values do not change, because they are computed from differences of worths. Their sum then equals $v(N)-v(\emptyset)$ for the original worth function.
+\paragraph{Why it suits credit assignment.}
+Read as a rule for credit, the axioms state what one would ask of credit anyway. The credits of all decisions explain
+exactly the outcome (efficiency); a decision that changes nothing receives no credit (null player); decisions that
+play the same role receive the same credit (symmetry). The average over orders matters when decisions interact.
+Consider an episode that failed because two of its decisions were wrong, and that would succeed only if both were
+changed. In the game whose worth is the gain from changing a coalition of decisions,
+$v(\{1\}) = v(\{2\}) = 0$ and $v(\{1, 2\}) = 1$. Changing one decision at a time in the episode as played -- the most
+common way to ask ``what if'' -- shows no effect for either decision and gives both zero credit. Removing one
+decision at a time from the full change (leave-one-out) gives each of them the full gain $v(N) - v(N \setminus
+\{i\}) = 1$, so the credits add up to twice the outcome. The Shapley value gives each decision $\tfrac{1}{2}$: both
+mattered, and together they explain exactly the outcome. Interactions of this kind are typical of tasks with a
+terminal reward, where an answer is right only if all of its parts are.
+
+\paragraph{Estimation by sampling.}
+Equation~\eqref{eq:shapley} needs the worth of all $2^P$ coalitions, which is feasible only for a handful of players.
+Equation~\eqref{eq:shapley-perm} suggests the standard estimator~\cite{castro2009,strumbelj2014}: sample $M$ orders
+$\sigma^{(1)}, \dots, \sigma^{(M)}$ uniformly, evaluate the worth of every prefix of each order, and average the
+marginal contributions,
+\begin{equation}\label{eq:shapley-mc}
+  \hat\phi_i = \frac{1}{M} \sum_{m=1}^{M}
+  \Big(v\big(\mathrm{Pre}_i^{\sigma^{(m)}} \cup \{i\}\big) - v\big(\mathrm{Pre}_i^{\sigma^{(m)}}\big)\Big).
+\end{equation}
+One order costs $P + 1$ evaluations of $v$ (all its prefixes, from $\emptyset$ to $N$), so the estimate costs
+$M(P + 1)$ evaluations instead of $2^P$. If the $M$ orders are drawn independently and uniformly, the expected value of the approximate estimate equals the exact Shapley value, and the variance of the estimate decreases in proportion to $1/M$. Because the marginal
+contributions along one order telescope to $v(N) - v(\emptyset)$, efficiency holds exactly for every sampled order,
+not only in expectation. The variance can be reduced further by stratified sampling or by pairing each order with its
+reverse (antithetic sampling).
+
+\paragraph{Hierarchies of players.}
+The choice of players is itself a modelling decision. Grouping elementary units into larger players -- words into
+phrases, actions into segments -- reduces $P$ and with it both the cost and the variance of the estimate. Owen
+values~\cite{owen1977} extend the Shapley value to a fixed hierarchy of groups: the groups play a Shapley game among
+themselves, and the share of each group is divided among its members by a game within the group. This thesis treats
+the size of the players, the \emph{segmentation}, as an experimental variable.
+
+\paragraph{Shapley values in machine learning.}
+In machine learning the Shapley value is best known as a way to explain predictions: the players are the input
+features, and the worth of a coalition is the prediction of the model when only those features are
+known~\cite{strumbelj2014,lundberg2017}. It is also used to value training data~\cite{ghorbani2019} and to divide
+credit among agents and model components~\cite{shapleyml2022}. Two practical questions recur in all of these
+uses~\cite{shapleyml2022}. The first is the cost, addressed by sampling and by grouping players. The second is what it
+means for a player to be absent: a missing feature has to be replaced by something -- a fixed reference value, a
+sample from its marginal distribution, or a sample from its conditional distribution -- and the explanation depends on
+the choice. For credit assignment the same question reads: what does the agent do instead of a decision that is
+``removed''? Section~\ref{sec:bg-cscredit} describes one principled answer; Chapter~\ref{chap:research} examines several ways of replacing and removing actions.
+
+\paragraph{Orders and time.}
+Equation~\eqref{eq:shapley-perm} treats all orders as equally plausible. When the players are steps of a process in
+time, one may admit only orders consistent with causality. Asymmetric Shapley values~\cite{frye2020} restrict the
+average to such orders. If only one order is admitted, the contribution of each step equals its marginal contribution given the preceding steps. In causal Shapley values~\cite{heskes2020}, the worth of a coalition is defined with regard to the causal relations between the variables. In this thesis, random permutations determine the order in which actions join the coalition, not the order in which they are executed. The actions of a modified trajectory are executed in their original temporal order.
+
+\section{Shapley credit for sequence generation}\label{sec:bg-scar}
+
+SCAR~\cite{scar2025} brings the Shapley value to the fine-tuning of language models from human feedback, the setting
+that motivated this thesis. A generated text is treated as a cooperative game. Its players are units of the text --
+tokens, spans or sentences -- and the worth of a coalition is the score that the RLHF reward model gives to the text
+in which only the units of the coalition are kept and the others are blanked out. The Shapley value of each unit
+becomes a dense reward at the position of that unit, mixed with the original terminal reward,
+\begin{equation}\label{eq:scar}
+  R_t = R_t^{\mathrm{KL}} + \alpha\,R_t^{\mathrm{Shapley}} + (1 - \alpha)\,\mathbb{1}_{t = T}\,R^{\mathrm{terminal}},
+\end{equation}
+where $R_t^{\mathrm{KL}}$ is the usual penalty for moving away from the reference model and $\alpha$ balances the
+dense signal against the terminal one. The authors show that this reward leaves the optimal policy unchanged for an
+undiscounted return, and keep the computation affordable with Owen values over a hierarchy of segments obtained from a
+constituency parse. Trained with PPO, SCAR reaches a higher reward than the sparse terminal reward and than uniform or
+attention-based redistribution on sentiment-controlled generation (IMDB), summarisation (TL;DR) and dialogue
+(Anthropic HH): for example, an average test reward of 9.27 against 6.86 for the sparse reward on IMDB, and 4.35
+against 1.60 on TL;DR.
+
+Two limitations of SCAR are central to this thesis. The first is cost: token-level players need many reward-model
+calls per text (the authors report about 48 GPU-hours per thousand training steps for token-level players against 7
+for spans, with a model of one billion parameters), which is why the choice of players matters. The second is the
+source of the worth. It comes from a reward model trained on preferences between complete texts and queried on
+partial ones. Many tasks with a terminal reward have no such model: their reward comes from a rule or a checker -- a
+verifier of a mathematical answer, a test suite, the rules of a puzzle -- that can judge only a complete answer, and
+for which an answer with blanked-out parts means nothing. To use the Shapley decomposition in such tasks, the worth of
+a modified episode has to come from somewhere else.
+
+\section{Counterfactual Shapley credit assignment}\label{sec:bg-cscredit}
+
+Li, Lee and Bareinboim~\cite{li2026phi} define Shapley credit for general reinforcement learning through
+counterfactuals. The players are the actions $X_1, \dots, X_T$ of one episode with the observed return $Y$. The worth
+of a coalition $z$ is $f(z) = Y - Y^{z}$: the observed return minus the return the episode would have had if the
+actions in $z$ had been redrawn from a baseline policy. By default the baseline policy is the agent's own policy (a
+\emph{self-baseline}). The counterfactual episode is replayed with the same exogenous noise as the observed one
+wherever the states and actions still match, following the abduction--action--prediction scheme of structural causal
+models~\cite{pearl2009}. Replaying the same noise separates what the agent's choices caused from what happened by
+luck.
+
+The resulting values, which the authors call $\phi$-values, are efficient, $\sum_t \phi_t = Y - Y^{\mathbf{1}}$, where
+$Y^{\mathbf{1}}$ is the return with all actions redrawn. The authors prove that using $\phi_t$ in place of the return
+gives the same policy gradient in expectation, so the optimal policy is unchanged; the credit is not a potential-based
+shaping but a replacement of the return that differs from it by a term with zero expected gradient. In their
+experiments a PPO variant trained on $\phi$-values solves a fork environment with a horizon of 100 in all runs, where
+REINFORCE succeeds in about 58\% of runs and PPO in about 5\%, and on a combinatorial lock it is the only method in
+their comparison that scales beyond ten steps.
+
+The method requires a simulator that can be reset to an earlier state and can replay the observed noise. An episode
+then costs $(1 + M)T$ environment steps instead of $T$, and the gain is small when rewards are dense or the environment
+is deterministic. The authors point to learned world models as a way to remove the simulator. In this thesis, the rewards of modified trajectories are predicted by a learned world model. In one of the studied methods the actor generates two trajectories for the same task. A modified trajectory is built from the actions of these two trajectories at the corresponding steps; the actions are not chosen anew by the policy in the modified states. Therefore the theoretical guarantees of the method described in this section cannot be transferred automatically to the studied pairwise method.
+
+\section{World models and Dreamer}\label{sec:bg-dreamer}
+
+\paragraph{Model-based reinforcement learning.}
+A model-based agent learns, besides its policy, a model of the environment -- how the state changes after an action
+and what reward follows -- and uses it to plan, or to train the policy on simulated experience instead of real
+interaction. The idea goes back to Dyna~\cite{sutton1991}; world models learned by neural networks from raw
+observations~\cite{ha2018} made it practical for high-dimensional inputs.
+
+\paragraph{Dreamer.}
+The Dreamer family~\cite{dreamer2020,dreamerv3} learns a recurrent state-space model (RSSM) of the environment. Its
+latent state has a deterministic part $h_t$, updated by a recurrent network from the previous state and action,
+$h_t = f(h_{t-1}, z_{t-1}, a_{t-1})$, and a stochastic part $z_t$. From the current observation an encoder infers a
+posterior $q(z_t \mid h_t, o_t)$; without the observation, the dynamics predicts a prior $p(z_t \mid h_t)$. Heads on
+the latent state $(h_t, z_t)$ reconstruct the observation and predict the reward and whether the episode continues.
+The model is trained on sequences of real experience: the posterior has to explain the observations and rewards, and
+the prior has to predict the posterior. The policy and a critic are then trained entirely in imagination. Starting
+from latent states of real episodes, the model is rolled forward over a fixed horizon with actions drawn from the
+policy; the critic learns from $\lambda$-returns of the imagined rewards, and the actor maximises them.
+DreamerV3~\cite{dreamerv3} makes this robust across domains with a single set of hyperparameters (discrete latents, a
+symmetric logarithmic transform of rewards and values, balanced and lower-bounded KL terms) and was the first
+algorithm to collect diamonds in Minecraft from scratch, without human data.
+
+\paragraph{The world model as an evaluator of counterfactuals.}
+The property of Dreamer that matters for this thesis is not planning but evaluation. Given the initial latent state of an episode and a sequence of admissible actions, the world model predicts the rewards without executing these actions in the environment. This is exactly what the worth of a coalition in a Shapley game over actions
+requires: the return of an episode in which some actions were replaced by others. Unlike the reward model of SCAR,
+the world model is trained only on the agent's own experience and rewards; it needs neither human preferences nor
+scores of partial answers, and it can evaluate many modified episodes in one batch. When a modified trajectory is simulated, the initial latent state can be obtained from the observations of a real episode. The accuracy of the subsequent predictions depends on how well the model has learned the dynamics of the environment.
+
+\paragraph{The one-step case.}
+When the decisions of the agent do not change the state of the environment before the episode ends -- the agent reads
+a task, produces all parts of its answer, and only the complete answer is judged -- there is nothing for the dynamics
+to roll forward. The imagined rollout of a modified episode then reduces to a single evaluation: the model's
+prediction of the terminal reward from the task and the modified decisions. This is the case in the Knights and Knaves puzzle described in Chapter~\ref{chap:research}. In the later tasks the agent performs several consecutive actions, so evaluating the reward of a modified trajectory requires simulating the transitions between states.
+
+\paragraph{Model errors.}
+The world model is trained on the agent's trajectories, so its predictions for new combinations of actions can be inaccurate. An error in the predicted reward of a modified trajectory affects the Shapley values. To separate the accuracy of credit assignment from the effectiveness of policy learning, separate experiments compare the Shapley values computed from the model's predictions with the values computed from the actual rewards of the modified trajectories.
+
+\section{Summary and the gap}\label{sec:bg-gap}
+
+Shapley values make it possible to estimate the contribution of each action over different combinations of the other actions. To compute them, one has to define what replaces the actions that are not in the coalition and how the reward of a modified trajectory is evaluated. SCAR uses a reward model trained on human preferences for this, and counterfactual credit uses a simulator of the environment. Dreamer allows the agent's own world model, learned from its experience, to be used instead.
+
+The next chapter considers several ways of building coalitions and of applying Shapley values when the policy and the critic are trained. Comparing them makes it possible to test whether credit assignment helps with a terminal reward and whether averaging over random permutations has an advantage over fixed orders.

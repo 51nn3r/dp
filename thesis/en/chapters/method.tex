@@ -1,1 +1,383 @@
 \chapter{Proposed method}\label{chap:method}
+
+This chapter describes the proposed credit assignment. Section~\ref{sec:m-setting} fixes the setting.
+Section~\ref{sec:m-game} defines the cooperative game whose players are the decisions of an episode, and
+Section~\ref{sec:m-wm} the world model that gives the worth of its coalitions. Section~\ref{sec:m-dreamer} places
+the method in the Dreamer algorithm, and Section~\ref{sec:m-instances} describes the two forms in which the thesis
+implements it. Sections~\ref{sec:m-estimate} and~\ref{sec:m-seg} describe how the Shapley values are estimated and what a player is.
+Section~\ref{sec:m-train} shows how the policy learns from the credit and defines the three training regimes and the
+two controls compared in the experiments. Section~\ref{sec:m-accept} applies the same game to a second problem:
+deciding which of a learner's own proposed edits to keep. The chapter closes with the cost of the method
+(Section~\ref{sec:m-cost}) and its relation to existing methods (Section~\ref{sec:m-related}).
+
+\section{Setting}\label{sec:m-setting}
+
+An episode starts with a context $x$ -- a puzzle, a prompt, a description of a task -- and consists of $N$ discrete
+decisions $a = (a_1, \dots, a_N)$ made by the policy $\pi_\theta$. After the last decision the environment returns a
+single terminal reward $R(x, a)$, and nothing before it; in the experiments $R \in \{0, 1\}$ says whether the whole
+answer is right. The decisions may be made one after another, each conditioned on the earlier ones and on a changing
+state, or all at once as parts of one answer. In the second case, the one studied in the experiments, the policy
+factorises over the decisions, $\pi_\theta(a \mid x) = \prod_{i=1}^{N} \pi_\theta(a_i \mid x)$.
+
+The goal is a \emph{credit} $c_i$ for every decision: a number that says whether the decision helped or hurt the
+outcome. The credit has to be obtained from what the agent already has -- the episodes it played and the rewards it
+received -- without further interaction with the environment and without rewards designed by hand. The policy then
+learns from the credits instead of the shared terminal reward.
+
+\section{The episode as a cooperative game}\label{sec:m-game}
+
+\paragraph{Players.}
+The decisions are divided into $P$ players $G_1, \dots, G_P$, each a group of consecutive decisions; $p(i)$ denotes
+the player that decision $i$ belongs to. In the simplest case every decision is a player of its own ($P = N$);
+Section~\ref{sec:m-seg} discusses larger players.
+
+\paragraph{Baseline decisions.}
+To remove a player from the episode, its decisions are replaced by baseline decisions. For every decision $a_i$ the
+baseline is a decision $a_i^{\bot} \neq a_i$. For binary decisions the natural baseline is the other answer,
+$a_i^{\bot} = 1 - a_i$; removing a decision then means \emph{flipping} it. For decisions with more options, a baseline
+can be drawn from a baseline policy, as discussed in Section~\ref{sec:m-related}. For a coalition
+$S \subseteq \{1, \dots, P\}$ the modified episode $a^{S}$ has the decisions of the players in $S$ replaced and all
+other decisions kept:
+\begin{equation}\label{eq:modified}
+  a^{S}_i =
+  \begin{cases}
+    a_i^{\bot} & \text{if } p(i) \in S, \\
+    a_i        & \text{otherwise.}
+  \end{cases}
+\end{equation}
+In particular $a^{\emptyset} = a$ is the episode as played. Because every decision is replaced by another valid
+decision rather than blanked out, every modified episode is a complete episode that the environment could have
+produced, and any model of the reward trained on complete episodes can evaluate it.
+
+\paragraph{Worth.}
+Let $\bar{R}(x, a) = \mathbb{E}[R \mid x, a]$ be the expected terminal reward of an answer. The worth of a coalition
+is the gain from replacing its decisions:
+\begin{equation}\label{eq:worth}
+  v(S) = \bar{R}(x, a^{S}) - \bar{R}(x, a), \qquad v(\emptyset) = 0.
+\end{equation}
+
+\paragraph{Credit.}
+The Shapley value $\phi_p(v)$ of player $p$ (Equation~\eqref{eq:shapley}) is the average gain from replacing it, over
+all orders in which the players can be replaced. A positive value means that replacing the player tends to raise the
+reward: its decisions were harmful. A negative value means they were useful. The credit of a decision is therefore
+\begin{equation}\label{eq:credit}
+  c_i = -\phi_{p(i)}(v).
+\end{equation}
+By efficiency the credits of the players add up to
+$\sum_{p} c_{G_p} = \bar{R}(x, a) - \bar{R}(x, a^{\bot})$, where $c_{G_p}$ is the credit of player $p$ and
+$a^{\bot}$ is the answer with every decision replaced: the credit explains exactly how much better the played answer
+is than its complete opposite.
+
+\paragraph{Example.}
+Consider an answer of three binary decisions to a task with a unique right answer, in which decisions 1 and 2 are
+wrong and decision 3 is right, so that $R = 0$. Only the coalition $\{1, 2\}$ makes the answer right, so
+$v(\{1, 2\}) = 1$ and the worth of every other coalition is 0. Decision 3 contributes $-1$ in the orders in which it
+joins after both 1 and 2 (one third of the orders) and 0 otherwise; decision 1 contributes $+1$ only in the order
+$(2, 1, 3)$ (one sixth of the orders), and likewise decision 2. Hence
+\[
+  c_1 = c_2 = -\tfrac{1}{6}, \qquad c_3 = +\tfrac{1}{3}.
+\]
+Both wrong decisions are discouraged and the right one is encouraged, although the episode failed. With the terminal
+reward alone all three decisions receive the same negative signal. Replacing one decision at a time gives all three
+zero, because no single flip changes the outcome. The Shapley value recovers the right sign for every decision from
+the outcome of the whole answer alone.
+
+\section{The world model as the source of worth}\label{sec:m-wm}
+
+\paragraph{The learned worth.}
+The expected reward $\bar{R}(x, a^{S})$ of an answer that was never played is unknown. SCAR takes such values from a
+reward model trained on human preferences, and counterfactual Shapley credit takes them from a resettable simulator
+(Chapter~\ref{chap:background}). The proposed method takes them from the agent's own world model, as in Dreamer: a
+network $q_\psi(x, a)$ that predicts the terminal reward of an episode, trained on the episodes the agent actually
+played,
+\begin{equation}\label{eq:wm-loss}
+  \mathcal{L}_{\mathrm{wm}}(\psi) = \mathbb{E}_{(x, a, R)}\big[\mathrm{BCE}\big(q_\psi(x, a), R\big)\big],
+\end{equation}
+where BCE is the binary cross-entropy and the expectation runs over the agent's recent episodes. The worth of a
+coalition is then estimated as
+\begin{equation}\label{eq:worth-wm}
+  \hat{v}(S) = q_\psi(x, a^{S}) - q_\psi(x, a).
+\end{equation}
+The world model sees only what the agent sees: the context, the agent's own answers, and the terminal rewards those
+answers received. It never sees the right answer or the correctness of an individual decision.
+
+\paragraph{Rollouts.}
+In an environment whose state changes with the decisions, $q_\psi(x, a^{S})$ is the terminal reward predicted at the
+end of an imagined rollout. The start of the episode is encoded into the latent state of the world model; the latent
+dynamics is rolled forward with the modified actions; the reward head is read at the end. Decisions that follow a
+replaced decision can either be kept as recorded or redrawn from the policy in imagination; the first keeps the
+counterfactual close to the observed episode, the second follows the reading of counterfactual Shapley
+credit~\cite{li2026phi}. When the decisions do not change the state before the end of the episode -- the case of all
+experiments in this thesis -- there is nothing to roll forward, and the rollout of a modified episode reduces to one
+evaluation of the reward predictor on $(x, a^{S})$. The world model of Dreamer then reduces to a verifier learned from
+the agent's own experience; the rest of the method is unchanged.
+
+\paragraph{Online training.}
+The world model is trained together with the policy. In every update the policy answers a batch of contexts, the
+environment returns the rewards, the world model takes one gradient step on Equation~\eqref{eq:wm-loss} on this batch,
+and the credits of the batch are then computed with the updated world model. The world model is therefore always
+trained on answers from the current policy, which are the answers whose neighbourhood the credit queries.
+
+\section{The method inside Dreamer}\label{sec:m-dreamer}
+
+The game, the worth and the estimator do not depend on how the agent learns. This section places them in the Dreamer
+algorithm, which is the full form of the method; Section~\ref{sec:m-instances} states which parts of it the
+experiments exercise.
+
+\paragraph{Components.}
+As in Dreamer, the agent has three learned parts: a world model with a latent state -- a transition that predicts the
+next latent state from the current one and the action, a reward head, a continuation head and a decoder of the
+observation --; an actor that chooses actions from the latent state; and a critic that predicts the return from it.
+The world model learns from real episodes, the actor and the critic learn in imagination.
+
+\paragraph{One round of training.}
+\begin{enumerate}
+  \item The actor plays real episodes; each ends with a terminal reward $R$ and has no reward before.
+  \item The steps of every episode receive Shapley credits. The estimator of Section~\ref{sec:m-estimate} forms the
+        coalitions; the worth of each modified episode is evaluated either by a latent imagined rollout of the world
+        model from the start of the episode with the modified actions, or, when the environment can be copied, by
+        executing the modified episode again; the Shapley values give every step a credit $c_t$, and the credits add
+        up to the difference between the outcomes of the played and the fully modified episode.
+  \item The world model is trained on the real episodes with the credits as the targets of its reward head: step
+        $t$ has the target $c_t$, instead of 0 at every step but the last and $R$ at the last. Without the
+        decomposition (the terminal-only regime) the targets are the terminal reward alone; with manual shaping they
+        are the designer's rewards.
+  \item The actor and the critic are trained in imagination: from latent states of real episodes the world model is
+        rolled forward for $H$ steps with actions from the actor; the reward head now gives a dense reward at every
+        imagined step; the critic learns the discounted return of these rewards, and the actor is trained by a
+        policy gradient with the critic as its baseline.
+\end{enumerate}
+The credits thus train both the world model, whose reward head learns to predict them, and the policy, which learns
+from the rewards the reward head gives in imagination.
+
+\paragraph{Kept steps and replaced steps.}
+In a sequential episode it is natural to let the coalition contain the steps that are \emph{kept} and to replace the
+others by a baseline action, the simplest being a no-op (the step is skipped). The credit of a step is then its
+Shapley value in this game. Section~\ref{sec:m-game} lets the coalition contain the decisions that are
+\emph{replaced} and takes minus their Shapley value. The two give the same credit: with $w$ the game of kept steps and
+$v$ the game of replaced steps, $-w$ is the dual game $v^{*}(S) = v(N) - v(N \setminus S)$ of $v$, and a game and its
+dual have the same Shapley values.
+
+\section{Two instantiations}\label{sec:m-instances}
+
+The thesis implements the method in two forms.
+
+\paragraph{The pipeline with a language model.}
+The first is the complete pipeline of Section~\ref{sec:m-dreamer} for an agent built around a frozen language model
+(Chapter~\ref{chap:implementation}). The episode is a sequence of steps of a reasoning process: at every step the
+actor chooses one of a few memory cells, and the language model, treated as a part of the environment, writes an
+intermediate result into it; the final answer is scored at the end. The credits of the steps train the reward head of
+the world model, and the actor and the critic learn in latent imagination. In the implemented version the worth of a
+coalition is evaluated by executing the modified episode on a copy of the environment, with the language model
+called again; the latent imagined rollouts are used to train the actor and the critic.
+
+\paragraph{The controlled instance.}
+The second is the instance used in the main experiments (Chapter~\ref{chap:experiments}), in which all decisions
+are parts of one answer and do not change the state before the end. Here the imagined rollout of a modified answer is
+a single evaluation of the world model, so the worth comes from the world model alone, without the environment
+(Section~\ref{sec:m-wm}). Imagination has a single step as well: the imagined return of a decision is the reward
+head's prediction of its credit. The experiments therefore use the credits directly in the policy gradient
+(Section~\ref{sec:m-train}); this skips learning a reward head that predicts them, removes one approximation, and
+makes the comparison of the credits cleaner, at the price of not testing that step.
+
+\paragraph{What each instance shows.}
+Together the two instances cover every part of the method. The pipeline with a language model realises the training
+of the world model and the policy from the credits in imagination; the controlled instance tests the counterfactual
+worth computed by the world model and the credit itself, with the training regimes and ablations of
+Chapter~\ref{chap:experiments}. What neither instance evaluates systematically is the combination of the two: a
+worth computed by multi-step latent rollouts in an environment whose state changes with the actions. Only the first
+pilot (Section~\ref{sec:e-pilot}) computed the worth in this way, in a single seed. This is the main open step
+(Chapter~\ref{chap:conclusion}).
+
+\section{Estimating the Shapley values}\label{sec:m-estimate}
+
+The exact Shapley values need the worth of all $2^P$ coalitions. The method uses the permutation estimator of
+Equation~\eqref{eq:shapley-mc}. For every episode:
+\begin{enumerate}
+  \item draw $M$ orders $\sigma^{(1)}, \dots, \sigma^{(M)}$ of the $P$ players uniformly at random;
+  \item for every order $m$ and every $k = 0, \dots, P$, form the modified answer $a^{S_{m,k}}$, where $S_{m,k}$
+        contains the first $k$ players of $\sigma^{(m)}$;
+  \item evaluate the world model on all $M(P + 1)$ modified answers in a single batch;
+  \item give the $k$-th player of order $m$ the marginal gain
+        $q_\psi(x, a^{S_{m,k}}) - q_\psi(x, a^{S_{m,k-1}})$, and average the gains of every player over the $M$ orders;
+  \item set the credit of every decision to minus the estimated value of its player, Equation~\eqref{eq:credit}.
+\end{enumerate}
+The cost is $M(P + 1)$ evaluations of the world model per episode, all in one batch; for example, an answer about five
+people with pairs of decisions as players ($P = 3$) and $M = 8$ orders needs 32 evaluations. Along every order the
+marginal gains telescope to $q_\psi(x, a^{\bot}) - q_\psi(x, a)$, so efficiency holds exactly for every sampled
+order, not only in expectation. The number of orders $M$ trades the variance of the estimate against cost and is one
+of the two ablations of the thesis.
+
+\section{Segmentation: what a player is}\label{sec:m-seg}
+
+A player is a segment of $s$ consecutive decisions, so that $P = \lceil N / s \rceil$; all decisions of a segment
+share the credit of the segment. The size $s$ of the segments, the \emph{segmentation}, is the second ablation of the
+thesis. It affects the credit in three ways.
+\begin{itemize}
+  \item \emph{Cost and variance.} Fewer players mean fewer evaluations per order and fewer orders to average over.
+  \item \emph{Size of the effect.} Replacing a larger player changes the answer more. With a learned world model, whose
+        predictions for slightly different answers may differ by less than its error, a larger change gives a more
+        reliable difference.
+  \item \emph{Resolution.} All decisions of a player share one credit, so a right and a wrong decision in the same
+        player receive the same sign.
+\end{itemize}
+The two extremes make the trade-off visible. With $s = 1$ every decision has its own credit. With $s = N$ there is
+one player, and every decision receives the same credit $q_\psi(x, a) - q_\psi(x, a^{\bot})$: the world model acts
+as a critic whose baseline is the opposite answer, and the credit says nothing about which decision was wrong. Which
+effect dominates is an empirical question; Chapter~\ref{chap:experiments} answers it for the task studied.
+
+\section{Learning from the credit}\label{sec:m-train}
+
+\paragraph{The update.}
+The policy learns from the credits by a policy gradient in which the credit of each decision takes the place of the
+shared advantage in Equation~\eqref{eq:reinforce}:
+\begin{equation}\label{eq:pg-credit}
+  \mathcal{L}_\pi(\theta) = -\frac{1}{B} \sum_{b=1}^{B} \Big( \sum_{i=1}^{N} c_i^{(b)}
+  \log \pi_\theta\big(a_i^{(b)} \mid x^{(b)}\big) + \beta_H\, \mathcal{H}\big(\pi_\theta(\cdot \mid x^{(b)})\big) \Big),
+\end{equation}
+where $b$ runs over the $B$ episodes of a batch, $\mathcal{H}$ is the entropy of the policy's decisions and $\beta_H$ a
+small entropy bonus. The credits are treated as constants: no gradient flows into the world model from the policy
+loss.
+
+\paragraph{Three regimes and two controls.}
+The regimes compared in the experiments differ only in the credit $c_i$; everything else -- the policy, the
+exploration, the entropy bonus, the number $G$ of answers sampled for every context, and the update of
+Equation~\eqref{eq:pg-credit} -- is shared. Table~\ref{tab:regimes} lists them. $\langle \cdot \rangle_G$ denotes the
+mean over the $G$ answers sampled for the same context.
+
+\begin{table}[ht]
+  \centering
+  \small
+  \begin{tabularx}{\textwidth}{@{}l X l@{}}
+    \toprule
+    Regime & Credit $c_i$ of decision $i$ & Information used \\
+    \midrule
+    terminal only
+      & $R(x, a) - \langle R \rangle_G$, the same for every decision (group baseline as in GRPO)
+      & the reward \\
+    manual shaping
+      & $\mathbb{1}[a_i \text{ is right}] - \langle \mathbb{1}[a_i \text{ is right}] \rangle_G$
+      & per-decision correctness \\
+    Shapley (proposed)
+      & $-\hat\phi_{p(i)}$, Equations~\eqref{eq:worth-wm} and~\eqref{eq:credit}, $M$ orders, segments of $s$
+      & own world model \\
+    \midrule
+    control: critic
+      & $q_\psi(x, a) - \langle q_\psi \rangle_G$, the same for every decision
+      & own world model \\
+    control: one change at a time
+      & $q_\psi(x, a) - q_\psi(x, a \text{ with } a_i \text{ replaced by } a_i^{\bot})$
+      & own world model \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Credits of the three training regimes and the two controls.}
+  \label{tab:regimes}
+\end{table}
+
+The \emph{terminal-only} regime is the group-baseline policy gradient of GRPO. The \emph{manual-shaping} regime is a
+strong form of shaping: it rewards every decision for being right on its own, which is information that the terminal
+reward does not contain and that the proposed method does not get. The two controls separate the sources of a
+possible gain. The \emph{critic} control uses the same world model without any counterfactual: if the Shapley credit
+helps only because the world model's prediction is a smoother signal than a reward of 0 or 1, the critic should help
+as much. The \emph{one-change-at-a-time} control uses counterfactuals but no decomposition: its credit is the
+marginal gain of a decision added to the empty coalition, a single term of the Shapley average, and it fails exactly
+on the interactions of the example in Section~\ref{sec:m-game}.
+
+\paragraph{Exploration.}
+In every regime each decision is replaced by a uniformly random one with a small probability $\varepsilon$. Without
+exploration the $G$ answers to a context often coincide; the group baseline then gives them all zero advantage, and
+the world model sees only one kind of answer and cannot tell good answers from bad ones. In preliminary runs without
+exploration, training collapsed to a constant answer.
+
+\paragraph{An alternative update.}
+The credit can also be used as a target rather than as a weight: a decision with a negative credit is trained towards
+its baseline, a decision with a positive credit towards itself, each by its log-likelihood weighted by the size of the
+credit. This avoids the vanishing gradient of a confidently wrong decision. It was tested in the experiments and is
+reported there, but the comparisons of the regimes use the policy gradient.
+
+\section{Shapley acceptance of a learner's own edits}\label{sec:m-accept}
+
+The same game applies to a second problem of credit assignment: a learner that proposes changes to its own internal
+computation and has to decide which of them to keep.
+
+\paragraph{The learner.}
+The system studied in the experiments keeps a small set of memory cells and rewrites them once per input token with
+one step function $f_\theta$, $h_t = f_\theta(h_{t-1}, x_t)$; a readout gives the answer from the last cells $h_L$.
+The only learning signal is the loss of the final answer. From it the system proposes an edit for every step. The
+wanted change of the last cells is a step along the gradient of the readout's own loss. A learned approximate inverse
+$I$ of the step function, trained only from forward runs of $f_\theta$, carries the wanted cells back one step at a
+time: the wanted input of step $t$ is its actual input plus $I(\text{wanted output}) - I(\text{actual output})$. Every
+step $t$ thus receives a proposed edit $e_t$, the difference between its wanted and its actual output, and can learn
+it by training $f_\theta$ to produce its output plus $e_t$ from its actual input. No gradient flows between steps;
+the step function may be any trainable module.
+
+\paragraph{The problem.}
+An edit carried back over many steps accumulates the errors of the inverse. Accepting every edit can therefore make
+the system worse, and in the experiments it does: with a large step, accepting all edits fails in every run.
+
+\paragraph{The game.}
+The players are the steps, or segments of consecutive steps. The worth of a coalition $S$ is computed by a real
+recomputation: the system is run again from the start, the edit $e_t$ is added to the output of every step $t$ in $S$,
+and the worth is the log-probability of the right answer at the end minus the log-probability without any edit. The
+Shapley values are estimated with $M$ random orders as in Section~\ref{sec:m-estimate}, and a step learns its edit only
+if the Shapley value of its player is positive. An edit that helps only together with others is accepted with them;
+an edit that hurts in most coalitions is rejected.
+
+This application differs from the main one in two respects: the players are internal steps of the learner rather
+than actions in an environment, and the worth is computed by recomputing the learner itself rather than by a world
+model. It shows the Shapley game as a general filter for proposed changes when only the final outcome can judge them.
+
+\section{Cost}\label{sec:m-cost}
+
+Per episode the method needs $M(P + 1)$ evaluations of the world model, made in one batch, and the world model needs
+one training step per update. The number of players $P$ is the main lever: pairs of decisions halve it compared with
+single decisions. In the experiments the world model (three transformer layers of width 64) is smaller than the
+policy, and a run of 30,000 updates took about 550--830\,s with the terminal reward alone, 970--1,590\,s with the
+Shapley credit at $M = 2$, and 1,840--3,000\,s at $M = 8$ (on a shared GPU, so the times are only indicative). The
+evaluations of the world model need no new answers to be generated; with a language model as the policy, generating
+answers is the expensive part of training.
+
+\section{Relation to existing methods}\label{sec:m-related}
+
+\paragraph{SCAR.}
+The game is the same as in SCAR~\cite{scar2025}, with decisions in place of tokens. The worth differs in two ways.
+It comes from the agent's own world model instead of a preference reward model, and an absent decision is replaced by
+a baseline decision instead of being blanked out. The modified answer is therefore always a complete answer, which a
+model trained only on complete answers -- or a checker -- can judge.
+
+\paragraph{Counterfactual Shapley credit.}
+The worth has the same counterfactual reading as in counterfactual Shapley credit~\cite{li2026phi}: the reward the
+episode would have had if some decisions had been different. The proposed method replaces the resettable simulator by
+the learned world model, which is the open direction named in that work. Two differences remain. First, the baseline
+here is a flip of a binary decision rather than a redraw from the agent's own policy. The flip always changes the
+decision, whereas a redraw from a confident policy usually reproduces it; on the other hand, only a redraw from the
+policy carries the guarantee that the expected policy gradient is unchanged. Second, the tasks studied here are
+deterministic, so there is no exogenous noise to replay.
+
+\paragraph{RUDDER.}
+RUDDER~\cite{rudder2019} also derives per-step credit from a learned predictor of the outcome, but along one order,
+the order of time, with absent steps being steps that have not happened yet. The proposed method averages over random
+orders and replaces absent decisions by baselines. For decisions that are parts of one answer, the order of time is
+arbitrary, and a credit along one order would depend on it.
+
+\paragraph{Group baselines and shaping.}
+\begin{sloppypar}
+The terminal-only regime is the advantage of GRPO~\cite{grpo2024}; the Shapley credit can take its place in any
+method of that kind without changing the rest of the training. The manual-shaping regime uses information that the
+proposed method does not get, and is included to show what a designer's per-decision reward achieves on the same
+task.
+\end{sloppypar}
+
+\section{Summary}\label{sec:m-summary}
+
+The proposed method treats the decisions of an episode, or segments of them, as players in a cooperative game. The
+worth of a coalition is the gain in the terminal reward that the agent's own world model predicts when the
+coalition's decisions are replaced by baseline decisions. The Shapley values of the players, estimated from $M$
+random orders at the cost of $M(P + 1)$ batched evaluations, give every decision a credit, and the policy learns from
+these credits instead of the shared terminal reward. In the full form of the method, inside Dreamer, the credits are
+the reward targets of the world model's reward head, and the actor learns from them in imagination; the controlled
+experiments use the one-step case, in which the credits enter the policy gradient directly. The same game, with the
+worth computed by recomputation, decides
+which of a learner's own proposed edits to keep. The next chapters describe the implementation and the experiments
+that compare the method with the terminal reward alone and with manual shaping, and that vary $M$ and the
+segmentation.
