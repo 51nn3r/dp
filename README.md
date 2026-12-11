@@ -20,6 +20,26 @@ The agent solves the same task twice. The actions of the first attempt are repla
 5. Pair method (current): on Modsum with 8 steps, Shapley and fixed-order replacement reached at least 95 % in 9 of 10 runs, the other methods in none (exp47). With 30 further runs, the mean accuracy during training was 0.33 for two fixed orders, 0.40 for 4 random orders (same compute, p = 0.006) and 0.45 for 16 random orders (exp49).
 6. 2026-12-11: pre-defense in Projektový seminár 2.
 
+### Calendar and log
+
+Dates come from the git history of this repository and from the dates of the run folders in `pilot/runs_server/`.
+
+| Date | Work | Where |
+|---|---|---|
+| 2026-05-11 – 05-13 | Repository started; Projektový seminár 1 materials | first commits |
+| 2026-05-19 – 05-25 | Project restarted with Shapley credit; Dreamer pipeline with a language model (Qwen, XGBLoRA) on arithmetic and TruthfulQA | `code/`, `notebooks/` |
+| 2026-05-25 – 11-30 | No commits in this repository | — |
+| 2026-11-30 – 12-02 | Memory-cells testbed: Shapley credit over cells, learned value without an oracle | `pilot/cells*`, `pilot/runs_server/cells*` |
+| 2026-12-02 – 12-03 | Recursive Dreamer and arithmetic checks (experiments 12–24) | `pilot/runs_server/exp12*` – `exp24*` |
+| 2026-12-03 – 12-04 | Knights and Knaves: replacing binary answers, grouped answers (experiment 25) | `pilot/runs_server/exp25*` |
+| 2026-12-05 | Arithmetic with memory, omitting writes: two operations 24 % → 52 % (one run, answers mod 10; experiment 38) | `pilot/runs_server/exp38` |
+| 2026-12-05 | Snapshot of the author's prototypes (cell Dreamer, RSSM with control variate, pair method); research report as of 2026-12-06 | `outer/261205/` |
+| 2026-12-06 | RSSM Shapley on GPU: control variate without significant gain, pair method 9/10 runs solved, fixed vs random orders | `pilot/runs_server/exp44` – `exp49` |
+| 2026-12-09 | Research chapter written and translated (en, sk), figures, results committed | `thesis/` |
+| 2026-12-11 | Both abstracts, AIS assignment page, manual, this page; PS2 pre-defense | `ps2_predobhajoba_2026-12-11/`, `MANUAL.txt` |
+
+Next steps: improve world-model learning so that Dreamer better understands the task and the consequences of its actions; the assignment also asks for a comparison with manual reward shaping and at least one text-based task, and for the effect of action segmentation.
+
 ### Materials
 
 - Pre-defense: slides [`prezentacia.pptx`](ps2_predobhajoba_2026-12-11/prezentacia.pptx), preview [`nahlad.png`](ps2_predobhajoba_2026-12-11/nahlad.png), talk text [`text_vystupenia.txt`](ps2_predobhajoba_2026-12-11/text_vystupenia.txt).
