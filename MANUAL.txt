@@ -1,0 +1,45 @@
+SHORT MANUAL
+Shapley-Based Credit Assignment for the Dreamer Algorithm in Terminal-Reward Tasks
+Bc. Aleksandr Bukhtoiarov, FMFI UK, 2026
+
+Repository: https://github.com/51nn3r/dp (all paths below are relative to its root)
+
+REQUIREMENTS
+  Python 3.10 or newer, PyTorch, NumPy; Matplotlib for the figures.
+  The experiments ran on a GPU; one run took about five minutes.
+
+PROTOTYPES (the author's scripts)
+  outer/261205/x/dreamer_shapley_cv.py    Modsum task, RSSM world model, actor, critic,
+                                          control-variate variant
+  outer/261205/x/dreamer_shapley_pair.py  pair method (needs dreamer_shapley_cv.py next to it)
+  Settings are changed in the CONFIG object at the top of the file; run with
+      python3 dreamer_shapley_pair.py
+  Results are saved to the directory dreamer_pair_runs/.
+
+EXPERIMENTS (version used for the reported runs)
+  One run of the Shapley method with 16 permutations on Modsum with 8 steps:
+      python3 pilot/rssm_shapley.py --family pair --method shapley \
+          --task modsum --H 8 --seed 10 --set pair_perms=16 > run.log
+  Other pair methods:          --method uniform | changed_uniform | order
+  Control-variate variants:    --family cv --method terminal | q | banzhaf | shapley
+  Exact parameters of every reported run (JSON):
+      python3 pilot/exp47_jobs.py
+      python3 pilot/exp49_jobs.py
+  Self-tests run at the start (e.g. the Shapley values sum to the reward difference).
+  The output shows learning progress and sample trajectories; the last line starts
+  with @@RESULT and holds the results in JSON.
+
+RESULTS AND FIGURES
+  Logs and summaries:   pilot/runs_server/exp47/SUMMARY.md
+                        pilot/runs_server/exp49/RESULTS.md
+  Statistical tests:    python3 pilot/exp49_analyze.py pilot/runs_server
+  Figures:              python3 docs/make_research_figures.py      (English)
+                        python3 docs/make_research_figures.py sk   (Slovak)
+
+THESIS TEXT
+  thesis/en/main.pdf (English, language of the thesis), thesis/sk/main.pdf (Slovak)
+  Build in thesis/en/ or thesis/sk/:
+      pdflatex main && bibtex main && pdflatex main && pdflatex main
+
+PRE-DEFENSE (Projektovy seminar 2, 2026-12-11)
+  ps2_predobhajoba_2026-12-11/prezentacia.pptx, text_vystupenia.txt

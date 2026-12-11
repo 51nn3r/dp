@@ -23,9 +23,10 @@ The agent solves the same task twice. The actions of the first attempt are repla
 ### Materials
 
 - Pre-defense: slides [`prezentacia.pptx`](ps2_predobhajoba_2026-12-11/prezentacia.pptx), preview [`nahlad.png`](ps2_predobhajoba_2026-12-11/nahlad.png), talk text [`text_vystupenia.txt`](ps2_predobhajoba_2026-12-11/text_vystupenia.txt).
-- Thesis: English (language of the thesis) [`thesis/en/main.pdf`](thesis/en/main.pdf), Slovak [`thesis/sk/main.pdf`](thesis/sk/main.pdf); the written chapter is Research / Výskum ([`thesis/en/chapters/research.tex`](thesis/en/chapters/research.tex)); a one-page manual is Appendix A.
+- Thesis: English (language of the thesis) [`thesis/en/main.pdf`](thesis/en/main.pdf), Slovak [`thesis/sk/main.pdf`](thesis/sk/main.pdf); the written chapter is Research / Výskum ([`thesis/en/chapters/research.tex`](thesis/en/chapters/research.tex)).
 - Source code: the author's prototypes [`outer/261205/x/`](outer/261205/x/) (`dreamer_shapley_cv.py`, `dreamer_shapley_pair.py`, earlier `cell_dreamer_*.py` and `previous_experiments/`); the version used for the reported runs [`pilot/rssm_shapley.py`](pilot/rssm_shapley.py); run lists [`pilot/exp47_jobs.py`](pilot/exp47_jobs.py), [`pilot/exp49_jobs.py`](pilot/exp49_jobs.py); statistics [`pilot/exp49_analyze.py`](pilot/exp49_analyze.py); figures [`docs/make_research_figures.py`](docs/make_research_figures.py).
 - Libraries: Python 3.10+, PyTorch, NumPy, Matplotlib.
+- Short manual (one page): [`MANUAL.txt`](MANUAL.txt).
 - Results: logs with sample trajectories and summaries in [`pilot/runs_server/exp47/`](pilot/runs_server/exp47/SUMMARY.md) and [`pilot/runs_server/exp49/`](pilot/runs_server/exp49/RESULTS.md).
 - Key papers: SCAR ([arXiv:2505.20417](https://arxiv.org/abs/2505.20417)), Dream to Control ([arXiv:1912.01603](https://arxiv.org/abs/1912.01603)), DreamerV3 ([arXiv:2301.04104](https://arxiv.org/abs/2301.04104)), The Shapley Value in Machine Learning ([arXiv:2202.05594](https://arxiv.org/abs/2202.05594)), Deep RL from Human Preferences ([arXiv:1706.03741](https://arxiv.org/abs/1706.03741)); notes in [`docs/key_papers/`](docs/key_papers/).
 
