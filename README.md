@@ -81,12 +81,6 @@ In a reinforcement-learning episode with only a terminal reward, the agent recei
 - `tests/` — unit tests.
 - `notebooks/` — Colab notebooks.
 
-## Building the thesis
-
-From `thesis/en/` (or `thesis/sk/`):
-
-    pdflatex main && bibtex main && pdflatex main && pdflatex main
-
 ## License
 
 Not yet decided.
