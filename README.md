@@ -22,14 +22,17 @@ The agent solves the same task twice. The actions of the first attempt are repla
 
 ### Calendar and log
 
-Dates come from the git history of this repository and from the dates of the run folders in `pilot/runs_server/`.
+Dates come from the git history of this repository and from the dates of the run folders in `pilot/runs_server/`. The October rows come from the git history and dated notes of separate working folders that are not published here; they are outside the history of this repository. Periods without dated records are marked as such.
 
 | Date | Work | Where |
 |---|---|---|
-| 2026-05-11 – 05-13 | Repository started; Projektový seminár 1 materials | first commits |
+| 2026-05-11 – 05-13 | Repository started; Projektový seminár 1 materials; notes on key papers | first commits, `docs/key_papers/` |
 | 2026-05-19 – 05-25 | Project restarted with Shapley credit; Dreamer pipeline with a language model (Qwen, XGBLoRA) on arithmetic and TruthfulQA | `code/`, `notebooks/` |
-| 2026-05-25 – 11-30 | No commits in this repository | — |
-| 2026-11-30 – 12-02 | Memory-cells testbed: Shapley credit over cells, learned value without an oracle | `pilot/cells*`, `pilot/runs_server/cells*` |
+| 2026-05-26 – 10-06 | No dated records | — |
+| 2026-10-07 – 10-10 | Knights and Knaves with a language-model actor in a Dreamer-style agent: world model, pairwise value model with a language-model judge, Shapley credit over steps; comparison with SCAR; analysis of why step-level Shapley credit is biased | separate repository (not published here) |
+| 2026-10-22 | Side experiment on credit assignment: Dreamer-style branching in a SAT solver; credit from the final outcome alone does not learn on search trees with hundreds of nodes, an advantage estimate does | separate folder (not published here) |
+| 2026-10-23 – 11-28 | No dated records | — |
+| 2026-11-29 – 12-02 | Memory-cells testbed: Shapley credit over cells, learned value without an oracle | `pilot/cells*`, `pilot/runs_server/cells*` |
 | 2026-12-02 – 12-03 | Recursive Dreamer and arithmetic checks (experiments 12–24) | `pilot/runs_server/exp12*` – `exp24*` |
 | 2026-12-03 – 12-04 | Knights and Knaves: replacing binary answers, grouped answers (experiment 25) | `pilot/runs_server/exp25*` |
 | 2026-12-05 | Arithmetic with memory, omitting writes: two operations 24 % → 52 % (one run, answers mod 10; experiment 38) | `pilot/runs_server/exp38` |
