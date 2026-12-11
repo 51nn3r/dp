@@ -1,66 +1,38 @@
 1. Názov práce
 
-Dobrý deň, témou mojej diplomovej práce je Shapleyho metóda priraďovania zásluh pre algoritmus Dreamer v úlohách s terminálnou odmenou.
+Dobrý deň. Témou mojej diplomovej práce je Shapleyho metóda priraďovania zásluh pre algoritmus Dreamer v úlohách s terminálnou odmenou.
 
 2. Problém
 
-V niektorých úlohách agent dostáva odmenu až na konci. Vie teda, či úlohu vyriešil správne, ale nevie, ktoré rozhodnutia prispeli k výsledku.
+Problém, ktorý riešim, je určiť hodnotu jednotlivých akcií len podľa konečného výsledku, teda odmeny. Napríklad po šachovej partii vieme, či sme vyhrali, ale určiť, ktoré ťahy boli dobré a ktoré nie, je dosť náročné. Cieľom práce je odhadnúť príspevok každej akcie a použiť ho pri učení.
 
-Cieľom práce je pomocou Shapleyho hodnôt získať presnejší signál pre učenie jednotlivých rozhodnutí.
+3. Shapleyho hodnoty
 
-3. Shapleyho hodnoty ako riešenie
-
-Shapleyho hodnoty umožňujú rozdeliť spoločný výsledok podľa príspevku jednotlivých účastníkov. V našom prípade ide o jednotlivé akcie.
-
-Postupne meníme akcie v rôznych poradiach, sledujeme zmeny odmeny a vypočítame priemerný príspevok každej akcie.
-
-Na predikciu odmeny používame model sveta, takže nemusíme všetky kombinácie vykonávať v prostredí.
+Na to používam Shapleyho hodnoty. Akcie postupne pridávam v rôznom poradí a sledujem, o koľko sa zmení odmena. Príspevok akcie je priemer týchto zmien. Akciu, ktorá ešte nie je pridaná, buď vynechám, alebo nahradím inou. Odmenu pre takéto kombinácie mi predpovedá model sveta, ako v algoritme Dreamer.
 
 4. Vývoj metódy – prvá časť
 
-Začal som logickými úlohami, v ktorých agent vyberal všetky binárne akcie naraz.
-
-Potom som prešiel k aritmetickým úlohám s pracovnou pamäťou. Príspevok jednotlivých zápisov som určoval ich vynechávaním. Pri dvoch operáciách sa úspešnosť zvýšila z 24 na 52 percent, ale pri zložitejších úlohách sa zlepšenie nepotvrdilo.
-
-Ďalej som skúmal informačné závislosti medzi akciami. Vplyv informácie na rozhodnutie však ešte neznamená jej prínos k vyriešeniu úlohy.
+Najprv som metódu skúšal na logickej hádanke, kde treba o každej postave povedať, či hovorí pravdu. Agent tam vybral všetky odpovede súčasne a nezávisle od seba, nie jednu po druhej. Preto som prešiel k aritmetickým úlohám, kde agent počíta krok za krokom. Tam som kroky vynechával. Pomohlo to len pri najjednoduchších úlohách, lebo po vynechaní kroku vznikla situácia, akú model nepoznal. Potom som skúmal, ako jeden krok ovplyvní ďalšie, ale to nehovorí, či krok pomohol k výsledku. Potreboval som teda merať zmenu odmeny a pritom kroky nevynechávať. Preto som ich začal nahrádzať inými krokmi.
 
 5. Vývoj metódy – druhá časť
 
-Namiesto vynechávania akcií som začal používať akcie z inej trajektórie.
-
-Vyskúšal som učenie viacerých agentov a použitie Shapleyho hodnôt ako kontrolnej premennej. Jednoznačné zlepšenie sa však nepotvrdilo.
-
-Nakoniec som navrhol metódu založenú na architektúre Dreamer. Agent vytvorí dve trajektórie pre rovnakú úlohu. Postupne nahrádzame ich akcie a pomocou modelu sveta vypočítame Shapleyho hodnoty.
-
-Tieto hodnoty používame na korekciu signálu pre učenie politiky bez zmeny odmeny a učenia kritika.
+Skúsil som niekoľko spôsobov nahrádzania, prvé dva výrazne nepomohli. Vo výslednej metóde agent rieši tú istú úlohu dvakrát. Akcie prvého pokusu postupne nahrádzam akciami druhého a model sveta predpovie odmenu každej kombinácie. Z toho vypočítam Shapleyho hodnoty a akcie s väčším príspevkom agent pri učení posilní viac.
 
 6. Experiment 1
 
-Metódu som testoval v úlohe Modsum. Agent vykonáva osem akcií a dostane odmenu iba vtedy, keď splní všetky tri podmienky medzi dvojicami akcií.
-
-Porovnal som päť metód: štandardné učenie, rovnomerné rozdelenie, rozdelenie medzi rozdielne akcie, pevné poradia náhrad a Shapleyho metódu.
-
-Každú metódu som testoval v desiatich nezávislých behoch.
+Metódu som testoval na jednoduchej umelej úlohe. Agent v nej zvolí osem čísel a odmenu dostane, len ak určité dvojice čísel splnia tri podmienky naraz. Žiadne číslo samo o sebe nerozhoduje, dôležitá je ich kombinácia. Shapleyho metódu som porovnal s bežným učením a s tromi jednoduchšími spôsobmi rozdelenia odmeny, každú metódu v desiatich behoch.
 
 7. Experiment 2
 
-V druhom experimente som chcel zistiť, či samotné Shapleyho hodnoty prinášajú dodatočné zlepšenie oproti pevným poradiam.
-
-Porovnal som pevné poradia so štyrmi a šestnástimi náhodnými permutáciami.
-
-Prvé dva varianty majú rovnaký počet prechodov modelu sveta potrebných na výpočet zásluh.
+Jedna z týchto metód tiež nahrádza akcie, ale vždy v tých istých dvoch poradiach, takže Shapleyho hodnoty počíta len približne. V druhom experimente som ju porovnal so Shapleyho metódou so štyrmi a so šestnástimi náhodnými poradiami. Pri štyroch poradiach potrebujú obe metódy rovnako veľa výpočtov.
 
 8. Výsledky
 
-V prvom experimente dosiahli metódy Fixed Order a Shapley úspešnosť aspoň 95 percent v deviatich z desiatich behov. Ostatné metódy túto hranicu nedosiahli.
-
-V druhom experimente bola priemerná úspešnosť počas učenia 32,5 percenta pri pevných poradiach, 39,6 percenta pri štyroch permutáciách a 45,3 percenta pri šestnástich.
-
-Shapleyho metóda teda priniesla štatisticky významné zlepšenie aj pri rovnakom počte modelových prechodov na výpočet zásluh.
+V prvom experimente sa úlohu naučili iba Shapleyho metóda a metóda s pevnými poradiami: v deviatich z desiatich behov dosiahli úspešnosť aspoň 95 percent, ostatné metódy ani raz. V druhom experimente boli náhodné poradia lepšie než pevné, aj keď potrebovali rovnako veľa výpočtov. Prínos však závisí od úlohy.
 
 9. Ďalší postup
 
-Ďalej chcem metódu overiť v zložitejších úlohách, preskúmať vplyv presnosti modelu sveta a nájsť vhodný kompromis medzi počtom permutácií a výpočtovou náročnosťou.
+Ďalej sa plánujem venovať zlepšeniu učenia modelu sveta, aby Dreamer lepšie rozumel úlohe a dôsledkom svojich akcií. Podľa mojej hypotézy by to pomohlo využiť znalosti získané na jednoduchých úlohách pri riešení zložitejších.
 
 10. Záver
 

@@ -1,0 +1,17 @@
+\chapter*{Príloha A: Krátky manuál}\label{app:manual}
+\addcontentsline{toc}{chapter}{Príloha A: Krátky manuál}
+
+Elektronickou prílohou práce je repozitár \url{https://github.com/51nn3r/dp}, cesty nižšie sú uvedené relatívne k jeho koreňu. Potrebný je Python 3.10 alebo novší s knižnicami PyTorch a NumPy, na kreslenie obrázkov aj Matplotlib. Experimenty bežali na GPU, jeden beh trval približne päť minút.
+
+\paragraph{Prototypy.} Autorove skripty sú v adresári \path{outer/261205/x/}: \path{dreamer_shapley_cv.py} obsahuje úlohu Modsum, model sveta RSSM, aktéra, kritika a variant s kontrolnou premennou, \path{dreamer_shapley_pair.py} párovú metódu. Nastavenia sa menia v objekte \texttt{CONFIG} na začiatku súboru, výsledky sa ukladajú do adresára \path{dreamer_pair_runs/}.
+
+\paragraph{Experimenty.} Experimenty z časti~\ref{sec:r-pair-prelim} spúšťa skript \path{pilot/rssm_shapley.py}, ktorý obsahuje ten istý algoritmus a podrobnejšie výpisy. Nasledujúce príkazy spustia jeden beh Shapleyho metódy so 16 permutáciami, vypočítajú štatistické testy a nakreslia obrázky kapitoly~\ref{chap:research}:
+\begin{verbatim}
+python3 pilot/rssm_shapley.py --family pair --method shapley \
+    --task modsum --H 8 --seed 10 --set pair_perms=16 > beh.log
+python3 pilot/exp49_analyze.py pilot/runs_server
+python3 docs/make_research_figures.py sk
+\end{verbatim}
+Ďalšie párové metódy sa volia hodnotami \texttt{uniform}, \texttt{changed\_uniform} a \texttt{order} parametra \texttt{--method}, varianty s kontrolnou premennou parametrom \texttt{--family cv}. Presné parametre všetkých behov vypíšu skripty \path{pilot/exp47_jobs.py} a \path{pilot/exp49_jobs.py}. Na začiatku behu prebehnú automatické testy, napríklad či sa súčet Shapleyho hodnôt rovná rozdielu odmien. Posledný riadok výpisu začína značkou \texttt{@@RESULT} a obsahuje výsledky vo formáte JSON. Logy a súhrny experimentov sú v adresároch \path{pilot/runs_server/exp47/} a \path{pilot/runs_server/exp49/}.
+
+\paragraph{Text práce.} V adresári \path{thesis/sk/} sa text preloží príkazmi \texttt{pdflatex main}, \texttt{bibtex main} a ešte dvakrát \texttt{pdflatex main}.
