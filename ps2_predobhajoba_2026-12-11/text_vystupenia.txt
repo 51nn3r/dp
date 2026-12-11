@@ -10,13 +10,13 @@ Problém, ktorý riešim, je určiť hodnotu jednotlivých akcií len podľa kon
 
 Na to používam Shapleyho hodnoty. Akcie postupne pridávam v rôznom poradí a sledujem, o koľko sa zmení odmena. Príspevok akcie je priemer týchto zmien. Akciu, ktorá ešte nie je pridaná, buď vynechám, alebo nahradím inou. Odmenu pre takéto kombinácie mi predpovedá model sveta, ako v algoritme Dreamer.
 
-4. Vývoj metódy – prvá časť
+4. Vývoj metódy
 
 Najprv som metódu skúšal na logickej hádanke, kde treba o každej postave povedať, či hovorí pravdu. Agent tam vybral všetky odpovede súčasne a nezávisle od seba, nie jednu po druhej. Preto som prešiel k aritmetickým úlohám, kde agent počíta krok za krokom. Tam som kroky vynechával. Pomohlo to len pri najjednoduchších úlohách, lebo po vynechaní kroku vznikla situácia, akú model nepoznal. Potom som skúmal, ako jeden krok ovplyvní ďalšie, ale to nehovorí, či krok pomohol k výsledku. Potreboval som teda merať zmenu odmeny a pritom kroky nevynechávať. Preto som ich začal nahrádzať inými krokmi.
 
-5. Vývoj metódy – druhá časť
+5. Výsledná metóda
 
-Skúsil som niekoľko spôsobov nahrádzania, prvé dva výrazne nepomohli. Vo výslednej metóde agent rieši tú istú úlohu dvakrát. Akcie prvého pokusu postupne nahrádzam akciami druhého a model sveta predpovie odmenu každej kombinácie. Z toho vypočítam Shapleyho hodnoty a akcie s väčším príspevkom agent pri učení posilní viac.
+Vo výslednej metóde agent rieši tú istú úlohu dvakrát. Akcie prvého pokusu postupne nahrádzam akciami druhého a model sveta predpovie odmenu každej kombinácie. Z toho vypočítam Shapleyho hodnoty a akcie s väčším príspevkom agent pri učení posilní viac.
 
 6. Experiment 1
 
